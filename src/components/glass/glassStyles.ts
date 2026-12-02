@@ -1,6 +1,11 @@
 import { css, styled } from 'styled-components'
 import { primaryLook, quiet, quietLabel, statusLabel } from '../../ui/styles'
 
+/** A phone-width window or a touch screen: every control is at least 44px to the finger. Desktop (769px up, a mouse) stays compact. */
+export const touchMedia = '@media (max-width: 768px), (pointer: coarse)'
+/** A phone-width window: rows wrap into balanced lines and nothing runs off the right edge. */
+export const narrowMedia = '@media (max-width: 768px)'
+
 /**
  * The glass look: frosted panels on the desk, near-solid cards so text stays
  * crisp. Every value is the shell's: the glass (`--glass-*`), the chrome
@@ -83,6 +88,7 @@ export const Pill = styled.button<{ $on?: boolean; $accent?: boolean; $quiet?: b
     box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.12);
   ` : '')}
   kbd { font-family: var(--platform-typography-font-family); font-size: 10.5px; opacity: 0.75; }
+  ${touchMedia} { min-height: 44px; min-width: 44px; padding: 0 12px; }
 `
 
 /** The views are tabs; the open one has the shared selected look (hairline round a faint ground). Never an under-bar. */
@@ -107,6 +113,7 @@ export const ViewTab = styled.button<{ $on?: boolean }>`
   cursor: pointer;
   &:hover { color: var(--n-ink); }
   &:focus-visible { outline: 2px solid var(--p-text); outline-offset: -2px; }
+  ${touchMedia} { flex-shrink: 0; min-height: 44px; min-width: 44px; padding: 0 12px; }
 `
 
 export const SearchBox = styled.label`
@@ -131,6 +138,8 @@ export const SearchBox = styled.label`
     color: var(--tasks-ink);
   }
   &:focus-within { border-color: var(--tasks-acc); }
+  ${touchMedia} { min-height: 44px; }
+  ${narrowMedia} { flex: 1 1 200px; width: auto; min-width: 0; }
 `
 
 export const Body = styled.div`
@@ -208,14 +217,6 @@ export const Main = styled.main`
   padding: 12px 14px 0 16px;
 `
 
-export const FilterRow = styled.div`
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  min-height: 30px;
-`
-
 export const Kicker = styled.span`
   font-size: 11.5px;
   font-weight: 600;
@@ -233,6 +234,39 @@ export const Divider = styled.span`
 export const Meta = styled.span`
   font-size: 12px;
   color: var(--tasks-muted);
+`
+
+/**
+ * The filter chips. On a desktop they sit in the row as if this box were not there; on a phone they get a block of their own,
+ * three to a line, each line filled edge to edge, so every chip is whole and none is cut off at the right.
+ */
+export const FilterPills = styled.div`
+  display: contents;
+  ${narrowMedia} {
+    display: flex;
+    flex: 1 0 100%;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 0;
+    > button { flex: 1 1 calc((100% - 12px) / 3); max-width: 100%; overflow: hidden; }
+  }
+`
+
+export const FilterRow = styled.div`
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 30px;
+  ${narrowMedia} {
+    gap: 8px 6px;
+    > ${Kicker} { flex: 1 0 100%; }
+    > ${Divider}, > [data-spacer] { display: none; }
+    > button { flex: 1 1 auto; max-width: 100%; overflow: hidden; }
+    > ${Meta} { flex: 1 0 100%; min-width: 0; overflow-wrap: anywhere; }
+  }
 `
 
 export const BoardGrid = styled.div`
@@ -326,6 +360,7 @@ export const IconBtn = styled.button`
   cursor: pointer;
   &:hover { background: var(--tasks-well); color: var(--tasks-ink); }
   &:focus-visible { outline: 2px solid var(--tasks-acc); outline-offset: 1px; }
+  ${touchMedia} { min-width: 44px; min-height: 44px; }
 `
 
 export const CardList = styled.div`
@@ -458,6 +493,7 @@ export const AddRow = styled.button`
   cursor: pointer;
   &:hover:not(:disabled) { background: var(--tasks-panel-strong); color: var(--tasks-ink); }
   &:disabled { opacity: 0.6; cursor: default; }
+  ${touchMedia} { min-height: 44px; }
 `
 
 export const QuickAdd = styled.form`
@@ -552,6 +588,16 @@ export const SelectionBar = styled.div`
   border: 1px solid var(--tasks-edge);
   box-shadow: 0 10px 30px rgba(23, 26, 31, 0.16);
   strong { font-size: 13px; margin-right: 6px; }
+  ${narrowMedia} {
+    flex: 1 0 100%;
+    flex-wrap: wrap;
+    height: auto;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+    padding: 6px 8px;
+    strong { flex: 1 0 100%; }
+  }
 `
 
 export const Pick = styled.label`

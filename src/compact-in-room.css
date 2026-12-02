@@ -17,19 +17,22 @@ html:has([data-compact-room])[data-platform-theme='dark'] {
   display: none !important;
 }
 
-/* One white sheet in the page's light, whatever the desk's theme: no frost, no panels, hairlines, square corners. */
+/* One sheet in the page's light, whatever the desk's theme: no frost, no panels, hairlines, square corners. The sheet is
+   the desk's surface (--ps-surface, else the platform surface, else white / held grey), so a warm palette such as Sepia
+   still shows through; only the frost is turned off. */
 [data-compact-room] [data-compact='shell'] {
   color-scheme: var(--held-scheme, light);
+  --held-surface: var(--ps-surface, var(--platform-colors-surface, light-dark(#ffffff, #1c1c1c)));
   --tasks-acc: light-dark(oklch(0.47 0.11 250), #74b0ee);
   --tasks-acc-ink: light-dark(oklch(0.4 0.11 250), #73b0ee);
-  --tasks-panel: light-dark(#ffffff, #1c1c1c);
-  --tasks-panel-strong: light-dark(#ffffff, #1c1c1c);
-  --tasks-card: light-dark(#ffffff, #1c1c1c);
+  --tasks-panel: var(--held-surface);
+  --tasks-panel-strong: var(--held-surface);
+  --tasks-card: var(--held-surface);
   --tasks-edge: light-dark(#dde1e7, #3a3a3a);
   --tasks-edge-strong: light-dark(#c9ced6, #4a4a4a);
   --tasks-line: light-dark(#eef0f3, #2c2c2c);
   --tasks-well: light-dark(#f4f6f9, #272727);
-  --tasks-popover: light-dark(#ffffff, #1c1c1c);
+  --tasks-popover: var(--held-surface);
   --tasks-blur: none;
   --tasks-ink: light-dark(#161d27, #ededed);
   --tasks-muted: light-dark(#4f5866, #a1acbb);
@@ -42,21 +45,32 @@ html:has([data-compact-room])[data-platform-theme='dark'] {
   --tasks-bad-ink: light-dark(#b23b27, #fe8069);
   --tasks-info-bg: light-dark(#e3edf6, #23323f);
   --tasks-info-ink: light-dark(#24557a, #7eb1db);
-  --canvas: light-dark(#ffffff, #1c1c1c);
-  --platform-colors-bg: light-dark(#ffffff, #1c1c1c);
-  --platform-colors-surface: light-dark(#ffffff, #1c1c1c);
+  --canvas: var(--held-surface);
   --platform-colors-surface-hover: light-dark(#f5f6f8, #272727);
-  --pure-chrome-bar: light-dark(#ffffff, #1c1c1c);
+  --pure-chrome-bar: var(--held-surface);
   --pure-chrome-accent: light-dark(#2f5d8c, #7fafe3);
   --tasks-acc: light-dark(#2f5d8c, #7fafe3);
   --tasks-acc-ink: light-dark(#24496f, #86afdb);
-  background: light-dark(#ffffff, #1c1c1c) !important; /* the white appearance sets the page's ground with !important */
+  background: var(--held-surface) !important; /* the white appearance sets the page's ground with !important */
   color: var(--tasks-ink);
 }
-html:has([data-compact-room]),
+/* The page under the sheet. body carries the app's own surface (the sheet of ui/styles); html stays plain, since the desk
+   may frost the root's own surface. */
+html:has([data-compact-room]) {
+  background: var(--ps-surface, light-dark(#ffffff, #1c1c1c)) !important;
+}
 html:has([data-compact-room]):root[data-platform-appearance] body,
 html:has([data-compact-room]) body {
-  background: light-dark(#ffffff, #1c1c1c) !important;
+  background: var(--ps-surface, var(--platform-colors-surface, light-dark(#ffffff, #1c1c1c))) !important;
+}
+/* Sepia: the warm paper the desk resolved on the root (--factory-color-paper), on the sheet and the page alike. */
+[data-compact-room]:is([data-platform-surface-palette='sepia'] *) [data-compact='shell'] {
+  --held-surface: var(--ps-surface, var(--factory-color-paper, var(--platform-colors-surface, light-dark(#fcf8ef, #1c1c1c))));
+}
+html:has([data-compact-room])[data-platform-surface-palette='sepia'],
+html:has([data-compact-room])[data-platform-surface-palette='sepia'] body,
+html:has([data-compact-room]):root[data-platform-surface-palette='sepia'][data-platform-appearance] body {
+  background: var(--ps-surface, var(--factory-color-paper, light-dark(#fcf8ef, #1c1c1c))) !important;
 }
 
 /* The board is the page: only it scrolls, sideways through the columns, each column down its own cards. */
@@ -85,6 +99,11 @@ html:has([data-compact-room]) body {
 [data-compact-room] [data-compact='shell'] button,
 [data-compact-room] [data-compact='shell'] input {
   border-radius: 3px;
+}
+/* A held frame is often narrower than 768px: its controls keep the held density, not the phone's 44px touch sizes. */
+[data-compact-room] [data-compact='shell'] button {
+  min-height: auto;
+  min-width: auto;
 }
 /* The Today place, on the same sheet. */
 [data-compact-room] [data-place='myDay'] [data-compact='main'] {

@@ -211,6 +211,9 @@ export const TasksStyles = createGlobalStyle`
   /* The frame again: the platform names this app's colour on [data-app] too. */
   :root [data-app] { ${FRAME} }
 
+  /* A scrollbar coming or going never shifts the layout sideways. */
+  html { scrollbar-gutter: stable; }
+
   /* Beats the desktop's frost and wallpaper on body, which say !important too. */
   :root:root:root body { background: var(--n-sheet) !important; color: var(--n-ink); }
 

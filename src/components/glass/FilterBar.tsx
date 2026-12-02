@@ -4,7 +4,7 @@ import type { TasksSessionState } from '../../hooks/useTasksSession'
 import { MISSION_KINDS, type MissionKind } from '../../lib/missions'
 import { columnAtLimit, DEFAULT_FILTERS, UNASSIGNED_OWNER_FILTER } from '../../lib/taskModel'
 import type { TaskFilterDefinition, TaskFilterView, TaskPriority, TasksAppSettings } from '../../types'
-import { Divider, FilterRow, Kicker, MenuHead, MenuItem, Meta, Pill, Popover, SelectionBar } from './glassStyles'
+import { Divider, FilterPills, FilterRow, Kicker, MenuHead, MenuItem, Meta, Pill, Popover, SelectionBar } from './glassStyles'
 
 /** A drawn chevron, not a typed ▾: it sits on the text's centre line. */
 const Caret = (): React.ReactElement => <ChevronDown size={12} strokeWidth={2} aria-hidden="true" style={{ opacity: 0.7, marginLeft: -2 }} />
@@ -153,18 +153,20 @@ export function FilterBar({
   return (
     <FilterRow ref={rowRef}>
       <Kicker>Filters</Kicker>
+      <FilterPills>
       <Pill type="button" $on={Boolean(filters.owner)} onClick={toggle('owner')}>{filters.owner ? `Owner: ${filters.owner === UNASSIGNED_OWNER_FILTER ? 'Nobody' : filters.owner} ×` : <>Owner <Caret /></>}</Pill>
       <Pill type="button" $on={filters.status !== 'all'} onClick={toggle('status')}>{filters.status !== 'all' ? `Status: ${session.columns.find(column => column.id === filters.status)?.label ?? filters.status} ×` : <>Status <Caret /></>}</Pill>
       <Pill type="button" $on={Boolean(filters.label)} onClick={toggle('label')}>{filters.label ? `Label: ${filters.label} ×` : <>Label <Caret /></>}</Pill>
       <Pill type="button" $on={Boolean(dueFilter)} onClick={toggle('due')}>{dueFilter ? `Due: ${dueFilter} ×` : <>Due <Caret /></>}</Pill>
       <Pill type="button" $on={Boolean(priorityFilter)} onClick={toggle('priority')}>{priorityFilter ? `Priority: ${priorityFilter} ×` : <>Priority <Caret /></>}</Pill>
       {active ? <Pill type="button" $quiet onClick={() => session.setFilters(DEFAULT_FILTERS)}>Clear</Pill> : null}
+      </FilterPills>
       <Divider />
       {session.viewMode === 'board' ? <Pill type="button" $on={swimlanes !== 'none'} onClick={toggle('lanes')}>Swimlanes: {swimlanes} <Caret /></Pill> : null}
       {session.viewMode === 'list' ? <Pill type="button" $on={groupBy !== 'none'} onClick={toggle('group')}>Group: {groupBy} <Caret /></Pill> : null}
       <Pill type="button" onClick={toggle('views')}>Views{session.filterViews.length ? ` (${session.filterViews.length})` : ''} <Caret /></Pill>
       <Pill type="button" $accent={open === 'saveView'} onClick={toggle('saveView')}>Save view</Pill>
-      <span style={{ flex: 1 }} />
+      <span data-spacer style={{ flex: 1 }} />
       <Meta>{summary}</Meta>
       {open === 'owner' ? pop(<><MenuHead>Owner</MenuHead><MenuItem type="button" $on={!filters.owner} onClick={() => { session.setFilters({ ...filters, owner: '' }); setOpen(null) }}>Any owner</MenuItem>{owners.map(name => <MenuItem key={name} type="button" $on={filters.owner === name} onClick={() => { session.setFilters({ ...filters, owner: filters.owner === name ? '' : name }); setOpen(null) }}>{name}</MenuItem>)}{hasUnassigned ? <MenuItem type="button" $on={filters.owner === UNASSIGNED_OWNER_FILTER} onClick={() => { session.setFilters({ ...filters, owner: filters.owner === UNASSIGNED_OWNER_FILTER ? '' : UNASSIGNED_OWNER_FILTER }); setOpen(null) }}>Nobody</MenuItem> : null}{!owners.length && !hasUnassigned ? <Meta style={{ padding: '6px 10px' }}>No owner values yet.</Meta> : null}</>) : null}
       {open === 'status' ? pop(<><MenuHead>Status</MenuHead><MenuItem type="button" $on={filters.status === 'all'} onClick={() => { session.setFilters({ ...filters, status: 'all' }); setOpen(null) }}>Any status</MenuItem>{session.columns.map(column => <MenuItem key={column.id} type="button" $on={filters.status === column.id} onClick={() => { session.setFilters({ ...filters, status: filters.status === column.id ? 'all' : column.id }); setOpen(null) }}>{column.label}</MenuItem>)}</>) : null}
