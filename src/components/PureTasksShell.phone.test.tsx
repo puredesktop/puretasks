@@ -69,6 +69,39 @@ it('the quick-add bar creates the task in the selected lane on Enter and on Add'
   expect(tabs()[2].textContent).toBe('Review2')
 })
 
+it('a status filter brings its lane up and points quick-add at it', async () => {
+  await mount(true)
+  expect(tabs()[0].getAttribute('aria-selected')).toBe('true') // Inbox by default
+  await act(async () => latest.setFilters({ ...latest.filters, status: 'doing' }))
+  expect(tabs().find(tab => tab.getAttribute('aria-selected') === 'true')?.dataset.laneId).toBe('doing')
+  expect(columns()).toEqual(['Doing'])
+  expect(document.querySelector('#phone-lane')?.textContent).toContain('Doing one')
+  const input = document.querySelector<HTMLInputElement>('[data-phone-quick-add] input')!
+  expect(input.getAttribute('aria-label')).toBe('New task in Doing')
+  await act(async () => type(input, 'Filtered add'))
+  await act(async () => { input.form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) })
+  expect(latest.store.tasks.find(task => task.title === 'Filtered add')?.status).toBe('doing')
+  // the lane can still be changed by hand while the filter stands
+  await act(async () => tabs()[0].click())
+  expect(tabs()[0].getAttribute('aria-selected')).toBe('true')
+})
+
+it('offers + Column on a non-empty phone board and shows the new lane', async () => {
+  await mount(true)
+  const add = document.querySelector<HTMLButtonElement>('button[data-phone-add-column]')!
+  expect(add).not.toBeNull()
+  expect(add.closest('[role="tablist"]')).toBeNull() // beside the tabs, not inside the tablist
+  expect(add.textContent).toBe('Column')
+  await act(async () => add.click())
+  const field = document.querySelector<HTMLInputElement>('input[data-phone-add-column]')!
+  expect(field.getAttribute('aria-label')).toBe('New column name')
+  await act(async () => type(field, 'Blocked'))
+  await act(async () => { field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) })
+  expect(tabs().map(tab => tab.textContent)).toContain('Blocked0')
+  expect(tabs().find(tab => tab.getAttribute('aria-selected') === 'true')?.textContent).toBe('Blocked0')
+  expect(document.querySelector('button[data-phone-add-column]')).not.toBeNull()
+})
+
 it('keeps the desktop board untouched without the phone layout', async () => {
   await mount(false)
   expect(document.querySelector('[data-mobile-bar]')).toBeNull()

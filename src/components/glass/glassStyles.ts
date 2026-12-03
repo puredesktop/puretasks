@@ -709,6 +709,13 @@ export const QuickAdd = styled.form`
   }
 `
 
+const popoverPhoneBound = css`
+  max-height: min(55dvh, 320px, var(--menu-room, 100dvh));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  > * { flex-shrink: 0; }
+`
+
 export const Popover = styled.div`
   position: fixed;
   z-index: 140;
@@ -724,6 +731,10 @@ export const Popover = styled.div`
   -webkit-backdrop-filter: var(--tasks-blur);
   box-shadow: 0 18px 44px rgba(23, 26, 31, 0.22);
   color: var(--tasks-ink);
+  /* A short phone screen: the menu scrolls inside itself so its last actions (Hide, Delete) never fall below the bottom.
+     --menu-room is the space under the anchor, set by the opener when it knows it. */
+  ${phoneMedia} { ${popoverPhoneBound} }
+  [data-phone] & { ${popoverPhoneBound} }
 `
 
 export const MenuItem = styled.button<{ $on?: boolean; $tone?: 'accent' | 'danger' }>`

@@ -17,7 +17,9 @@ const PLACE_NAMES: Partial<Record<TasksPlace, string>> = { myDay: 'Today', upcom
 
 /**
  * The phone's single bar, at most 48px: sidebar, the board name (search takes its place while open), the view, search, and
- * a new task. Everything the desktop top bar and the frame header did that a phone needs, in one line.
+ * a new task. Everything the desktop top bar did that a phone needs, in one line. Under ?embed=mobile it is the only bar
+ * (the host supplies the assistant); in a desktop window narrowed to phone width the frame header stays above it, so the
+ * assistant and document controls it carries are never stranded.
  */
 export function MobileTopBar({
   session,

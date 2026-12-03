@@ -31,7 +31,7 @@ import { PureTasksShell } from './components/PureTasksShell'
 import { useCompactInRoom } from './hooks/useCompactInRoom'
 import { usePureTasksBoot } from './hooks/usePureTasksBoot'
 import { usePhoneLayout } from './hooks/usePhoneLayout'
-import { applyEmbedMobileAttribute } from './lib/embedMode'
+import { applyEmbedMobileAttribute, isEmbedMobile } from './lib/embedMode'
 import { usePureTasksAgentTools } from './hooks/usePureTasksAgentTools'
 import { useTasksSession } from './hooks/useTasksSession'
 import { BoardFile } from './lib/boardFile'
@@ -143,6 +143,10 @@ function ReadyTasksApp({
   // A phone (?embed=mobile or 640px and under): one compact bar of the app's own, not the frame's header over the top bar.
   // Held in a page keeps its own mini bar, so compact wins.
   const phone = usePhoneLayout() && !compact
+  // The frame header carries the assistant and document controls. Only a mobile host (?embed=mobile), which supplies its
+  // own, gets the single-bar chrome; a desktop window narrowed to phone width keeps the frame header so the assistant
+  // stays reachable.
+  const hideFrameHeader = phone && isEmbedMobile()
   useEffect(() => { applyEmbedMobileAttribute() }, [])
   // lying flat in the page that holds it, on either kind of page: only while compact
   useEffect(() => {
@@ -676,7 +680,7 @@ function ReadyTasksApp({
     <AppFrame
       {...(compact ? { 'data-compact-room': '' } : undefined)}
       {...(phone ? { 'data-phone': '' } : undefined)}
-      hideWordmark={phone}
+      hideWordmark={hideFrameHeader}
       headerDocumentName={
         boardName?.trim() || (lifecycle.doc.path ? folderName(lifecycle.doc.path) : undefined)
       }

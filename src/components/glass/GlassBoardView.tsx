@@ -75,6 +75,20 @@ export function GlassBoardView({ session, callbacks, phone = false }: { session:
   const [phoneAdding, setPhoneAdding] = useState(false)
   const laneStripRef = useRef<HTMLDivElement>(null)
   const activeLaneId = phone ? resolvePhoneLane(session.visibleColumns, phoneLane) : null
+  // A status filter that names a shown column brings that lane up (and with it the quick-add target), so the filtered
+  // cards are on screen rather than behind an empty Inbox. The person can still tap another lane afterwards.
+  const statusFilter = session.filters.status
+  const statusFilterShown = statusFilter !== 'all' && session.visibleColumns.some(column => column.id === statusFilter)
+  useEffect(() => {
+    if (phone && statusFilterShown) setPhoneLane(statusFilter)
+  }, [phone, statusFilter, statusFilterShown])
+  // A column added from the phone strip becomes the lane on show once it lands on the board.
+  const lanesBeforeAdd = useRef<Set<string> | null>(null)
+  useEffect(() => {
+    if (!lanesBeforeAdd.current) return
+    const added = session.visibleColumns.find(column => !lanesBeforeAdd.current!.has(column.id))
+    if (added) { lanesBeforeAdd.current = null; setPhoneLane(added.id) }
+  }, [session.visibleColumns])
   useEffect(() => {
     if (!phone || !activeLaneId) return
     const tab = Array.from(laneStripRef.current?.querySelectorAll<HTMLElement>('[data-lane-id]') ?? []).find(each => each.dataset.laneId === activeLaneId)
@@ -89,7 +103,9 @@ export function GlassBoardView({ session, callbacks, phone = false }: { session:
   const commitNewColumn = (): void => {
     const label = newColumn?.trim()
     setNewColumn(null)
-    if (label) void session.createColumn(label)
+    if (!label) return
+    if (phone) lanesBeforeAdd.current = new Set(session.visibleColumns.map(column => column.id))
+    void session.createColumn(label)
   }
   const [draft, setDraft] = useState('')
   const [editing, setEditing] = useState<{ status: string; label: string } | null>(null)
@@ -278,7 +294,7 @@ export function GlassBoardView({ session, callbacks, phone = false }: { session:
   const columns = session.visibleColumns
   const menuColumn = menu ? session.columns.find(column => column.id === menu.status) : null
   const columnMenuPopover = menu && menuColumn ? (
-    <Popover role="menu" aria-label={`${menuColumn.label} column`} style={{ left: Math.max(8, Math.min(menu.rect.left, window.innerWidth - 240)), top: menu.rect.bottom + 6, width: Math.min(230, window.innerWidth - 16) }} onMouseDown={event => event.stopPropagation()}>
+    <Popover role="menu" aria-label={`${menuColumn.label} column`} style={{ left: Math.max(8, Math.min(menu.rect.left, window.innerWidth - 240)), top: menu.rect.bottom + 6, width: Math.min(230, window.innerWidth - 16), ['--menu-room' as string]: `${Math.max(160, window.innerHeight - menu.rect.bottom - 14)}px` }} onMouseDown={event => event.stopPropagation()}>
       <MenuHead>{menuColumn.label}</MenuHead>
       <MenuItem type="button" onClick={() => columnMenu(menuColumn, 'rename')}>Rename</MenuItem>
       <MenuItem type="button" onClick={() => columnMenu(menuColumn, 'selectAll')}>Select all cards here<kbd>A</kbd></MenuItem>
@@ -305,14 +321,37 @@ export function GlassBoardView({ session, callbacks, phone = false }: { session:
     const full = active ? columnAtLimit(session.store, active.id) : false
     return (
       <>
-        <LaneStrip ref={laneStripRef} role="tablist" aria-label="Lanes" data-phone-lanes="">
-          {tabs.map(tab => (
-            <LaneTab key={tab.id} type="button" role="tab" id={`phone-lane-tab-${tab.id}`} data-lane-id={tab.id} aria-selected={tab.id === activeLaneId} aria-controls="phone-lane" $on={tab.id === activeLaneId} onClick={() => { setPhoneLane(tab.id); setMenu(null) }}>
-              {tab.label}
-              <LaneCount $on={tab.id === activeLaneId} aria-label={`${tab.count} task${tab.count === 1 ? '' : 's'}`}>{tab.count}</LaneCount>
+        <div style={{ display: 'flex', flexShrink: 0, alignItems: 'center', gap: 6, minWidth: 0, maxWidth: '100%' }}>
+          <LaneStrip ref={laneStripRef} role="tablist" aria-label="Lanes" data-phone-lanes="" style={{ flex: '1 1 auto' }}>
+            {tabs.map(tab => (
+              <LaneTab key={tab.id} type="button" role="tab" id={`phone-lane-tab-${tab.id}`} data-lane-id={tab.id} aria-selected={tab.id === activeLaneId} aria-controls="phone-lane" $on={tab.id === activeLaneId} onClick={() => { setPhoneLane(tab.id); setMenu(null) }}>
+                {tab.label}
+                <LaneCount $on={tab.id === activeLaneId} aria-label={`${tab.count} task${tab.count === 1 ? '' : 's'}`}>{tab.count}</LaneCount>
+              </LaneTab>
+            ))}
+          </LaneStrip>
+          {/* Outside the tablist (it holds only tabs) but at the end of the strip, so a custom column is a tap away on any board. */}
+          {active && newColumn === null ? (
+            <LaneTab type="button" data-phone-add-column="" aria-label="Add a column" title="Add a column" onClick={() => { setNewColumn(''); setMenu(null) }} style={{ flexShrink: 0, padding: '0 12px' }}>
+              <Plus size={16} strokeWidth={2.25} aria-hidden="true" />Column
             </LaneTab>
-          ))}
-        </LaneStrip>
+          ) : active ? (
+            <ColumnTitleField
+              autoFocus
+              data-phone-add-column=""
+              aria-label="New column name"
+              placeholder="Column name"
+              value={newColumn ?? ''}
+              onChange={event => setNewColumn(event.target.value)}
+              onKeyDown={event => {
+                if (event.key === 'Enter') commitNewColumn()
+                if (event.key === 'Escape') setNewColumn(null)
+              }}
+              onBlur={commitNewColumn}
+              style={{ flex: '0 0 140px', width: 140, minHeight: 44, boxSizing: 'border-box' }}
+            />
+          ) : null}
+        </div>
         {active ? (
           <>
             <MobileQuickAdd data-phone-quick-add="" onSubmit={event => { event.preventDefault(); void phoneQuickAdd(active.id) }}>
