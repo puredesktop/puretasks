@@ -725,29 +725,35 @@ export function useTasksSession({
   )
 
   // Once a board is open, done cards past the archive window leave it,
-  // and any enabled overdue rules run automatically against overdue open cards.
+  // and enabled overdue rules sweep on open and periodically while the board stays open.
   useEffect(() => {
-    const timer = setTimeout(() => {
-      void archiveDone()
+    const sweepOverdue = () => {
       const current = storeRef.current
       const overdueRules = (current.rules ?? []).filter(r => r.enabled && r.trigger.type === 'card_overdue')
-      if (overdueRules.length > 0) {
-        void applyStoreUpdate(live => {
-          let next = live
-          const snapshots: RuleUndoSnapshot[] = []
-          for (const rule of (live.rules ?? []).filter(r => r.enabled && r.trigger.type === 'card_overdue')) {
-            const applied = applyBoardRule(next, rule)
-            if (applied.snapshot) {
-              next = applied.nextStore
-              snapshots.push(applied.snapshot)
-            }
+      if (!overdueRules.length) return
+      void applyStoreUpdate(live => {
+        let next = live
+        const snapshots: RuleUndoSnapshot[] = []
+        for (const rule of (live.rules ?? []).filter(r => r.enabled && r.trigger.type === 'card_overdue')) {
+          const applied = applyBoardRule(next, rule)
+          if (applied.snapshot) {
+            next = applied.nextStore
+            snapshots.push(applied.snapshot)
           }
-          if (snapshots.length) pushRuleSnapshots(snapshots)
-          return next
-        })
-      }
+        }
+        if (snapshots.length) pushRuleSnapshots(snapshots)
+        return next
+      })
+    }
+    const timer = setTimeout(() => {
+      void archiveDone()
+      sweepOverdue()
     }, 1500)
-    return () => clearTimeout(timer)
+    const interval = setInterval(sweepOverdue, 60_000)
+    return () => {
+      clearTimeout(timer)
+      clearInterval(interval)
+    }
   }, [archiveDone, activeProject.id, applyStoreUpdate, pushRuleSnapshots])
 
   const createMissionForTask = useCallback(
@@ -860,7 +866,7 @@ export function useTasksSession({
         sequence.splice(insertIndex, 0, movingTask)
         const orders = new Map(sequence.map((task, index) => [task.id, (index + 1) * 1000]))
         const now = nowIso()
-        return {
+        const baseStore: TasksStore = {
           ...current,
           tasks: current.tasks.map(task =>
             task.id === taskId
@@ -880,9 +886,29 @@ export function useTasksSession({
               ]
             : current.activity,
         }
+        if (!statusChanged) return baseStore
+        const snapshots: RuleUndoSnapshot[] = []
+        let next = baseStore
+        const moveEval = applyEnabledRulesForEvent(next, {
+          type: 'card_moved_to_column',
+          taskId,
+          columnId: status,
+        })
+        next = moveEval.nextStore
+        snapshots.push(...moveEval.snapshots)
+        if (done && movingTask.parentId) {
+          const parentEval = applyEnabledRulesForEvent(next, {
+            type: 'subtasks_all_completed',
+            taskId: movingTask.parentId,
+          })
+          next = parentEval.nextStore
+          snapshots.push(...parentEval.snapshots)
+        }
+        if (snapshots.length) pushRuleSnapshots(snapshots)
+        return next
       })
     },
-    [applyStoreUpdate],
+    [applyStoreUpdate, pushRuleSnapshots],
   )
 
   const deleteTask = useCallback(

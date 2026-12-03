@@ -206,12 +206,20 @@ export function useIntakeQueue(
       const targetCol = columnId ?? proposal.targetColumnId ?? 'inbox'
       const createdId = await materializeTask(proposal, targetCol)
       if (!createdId) return null
-      commit(resolveProposalApprove(readLatestState(), proposalId, createdId, undefined, session.storePath))
+      const fresh = readLatestState()
+      if (!fresh.proposals.some(p => p.id === proposalId && p.status === 'pending')) {
+        // Another tab resolved this proposal concurrently — roll back our duplicate card cleanly.
+        await session.deleteTask(createdId)
+        stateRef.current = fresh
+        setState(fresh)
+        return null
+      }
+      commit(resolveProposalApprove(fresh, proposalId, createdId, undefined, session.storePath))
       const colLabel = session.columns.find(c => c.id === targetCol)?.label ?? targetCol
       onToast?.(`Approved “${proposal.title}” → ${colLabel}`)
       return createdId
     },
-    [commit, materializeTask, onToast, readLatestState, session.columns, session.storePath],
+    [commit, materializeTask, onToast, readLatestState, session],
   )
 
   const schedule = useCallback(
@@ -228,11 +236,18 @@ export function useIntakeQueue(
         dueTime: slot.dueTime,
       })
       if (!createdId) return null
-      commit(resolveProposalSchedule(readLatestState(), proposalId, slot, createdId, undefined, session.storePath))
+      const fresh = readLatestState()
+      if (!fresh.proposals.some(p => p.id === proposalId && p.status === 'pending')) {
+        await session.deleteTask(createdId)
+        stateRef.current = fresh
+        setState(fresh)
+        return null
+      }
+      commit(resolveProposalSchedule(fresh, proposalId, slot, createdId, undefined, session.storePath))
       onToast?.(`Scheduled “${proposal.title}” for ${slot.dueDate}${slot.dueTime ? ` ${slot.dueTime}` : ''}`)
       return createdId
     },
-    [commit, materializeTask, onToast, readLatestState, session.storePath],
+    [commit, materializeTask, onToast, readLatestState, session],
   )
 
   const dismiss = useCallback(

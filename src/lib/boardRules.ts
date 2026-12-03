@@ -256,12 +256,15 @@ function parseTriggerClause(
     return { ok: true, trigger: { type: 'card_overdue' } }
   }
 
-  // 3. card_created (reject extra column qualifiers so conditions are never silently dropped)
+  // 3. card_created (only accept unqualified creation phrasing so extra conditions are never silently dropped)
   if (/\b(?:is\s+)?(?:created|added|new\s+(?:card|task))\b/i.test(text) && !/\btag|label\b/i.test(text)) {
-    if (/\b(?:in|into|to)\s+\S+/i.test(text)) {
+    const simpleCreate =
+      /^(?:(?:a|any|the)\s+)?(?:new\s+)?(?:card|task)(?:\s+is)?\s+(?:created|added)$/i.test(text.trim()) ||
+      /^(?:new\s+)?(?:card|task)$/i.test(text.trim())
+    if (!simpleCreate) {
       return {
         ok: false,
-        error: `Column-scoped creation ("${text}") is not supported as a single trigger. Use "When a card is created, …" for all new cards, or "When a card moves to <Column>, …" to target a specific column.`,
+        error: `Qualified creation trigger ("${text}") is not supported as a single trigger. Use "When a card is created, …" for all new cards, or trigger on priority/tag/column separately.`,
       }
     }
     return { ok: true, trigger: { type: 'card_created' } }
@@ -696,13 +699,15 @@ function applyActionsToTask(
   }
 
   let spawnedRepeat: SuiteTask | undefined
-  if (completedThisRun && current.repeat && current.repeat !== 'none') {
+  const endsDone = Boolean(columns.find(c => c.id === current.status)?.done)
+  if (completedThisRun && endsDone && current.repeat && current.repeat !== 'none') {
     const repeatDue = nextRepeatDue(current.dueAt, current.repeat, now)
-    if (repeatDue) {
-      const firstOpen = columns.find(c => !c.done && !c.hidden)?.id ?? 'inbox'
+    const firstOpenCol = columns.find(c => !c.done && !c.hidden)
+    if (repeatDue && firstOpenCol && canMoveIntoColumn(firstOpenCol, '__new__', loads)) {
+      loads.set(firstOpenCol.id, (loads.get(firstOpenCol.id) ?? 0) + 1)
       spawnedRepeat = updateTaskDetails(
         {
-          ...createTask(current.projectId, current.title, firstOpen, nowIso),
+          ...createTask(current.projectId, current.title, firstOpenCol.id, nowIso),
           notes: current.notes,
           priority: current.priority,
           ownerName: current.ownerName,
@@ -905,7 +910,8 @@ export function undoBoardRuleRun(
 
   const filteredTasks = removeCreatedTaskIds.size
     ? store.tasks.filter(task => {
-        if (removeCreatedTaskIds.has(task.id)) {
+        // Only remove a rule-spawned recurring card if it has not been edited after the rule ran.
+        if (removeCreatedTaskIds.has(task.id) && task.updatedAt === snapshot.appliedAt) {
           changed = true
           return false
         }
@@ -925,8 +931,8 @@ export function undoBoardRuleRun(
     let next: SuiteTask = task
     const nowIso = new Date().toISOString()
 
-    // Revert status/completedAt only if the rule changed status
-    if (diff.before.status !== diff.after.status) {
+    // Revert each field only if the rule changed it AND no subsequent manual edit overwrote it.
+    if (diff.before.status !== diff.after.status && next.status === diff.after.status) {
       next = {
         ...next,
         status: diff.before.status,
@@ -936,20 +942,17 @@ export function undoBoardRuleRun(
       changed = true
     }
 
-    // Revert priority only if the rule changed priority
-    if (diff.before.priority !== diff.after.priority) {
+    if (diff.before.priority !== diff.after.priority && next.priority === diff.after.priority) {
       next = { ...next, priority: diff.before.priority, updatedAt: nowIso }
       changed = true
     }
 
-    // Revert dueAt only if the rule changed dueAt
-    if (diff.before.dueAt !== diff.after.dueAt) {
+    if (diff.before.dueAt !== diff.after.dueAt && next.dueAt === diff.after.dueAt) {
       next = { ...next, dueAt: diff.before.dueAt, updatedAt: nowIso }
       changed = true
     }
 
-    // Revert ownerName only if the rule changed ownerName
-    if (diff.before.ownerName !== diff.after.ownerName) {
+    if (diff.before.ownerName !== diff.after.ownerName && next.ownerName === diff.after.ownerName) {
       next = { ...next, ownerName: diff.before.ownerName, updatedAt: nowIso }
       changed = true
     }

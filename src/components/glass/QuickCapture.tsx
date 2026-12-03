@@ -236,6 +236,16 @@ export function QuickCapture({
   const recorderRef = useRef<RambleRecorderHandle | null>(null)
   const mountedRef = useRef(true)
   const cancelRequestedRef = useRef(false)
+  const startingRecordRef = useRef(false)
+
+  const cancelActiveRecording = () => {
+    cancelRequestedRef.current = true
+    if (recorderRef.current) {
+      recorderRef.current.cancel()
+      recorderRef.current = null
+    }
+    setRecording(false)
+  }
 
   useEffect(() => {
     mountedRef.current = true
@@ -336,6 +346,8 @@ export function QuickCapture({
       return
     }
 
+    if (startingRecordRef.current) return
+    startingRecordRef.current = true
     cancelRequestedRef.current = false
     try {
       const handle = await startRambleRecording()
@@ -348,6 +360,8 @@ export function QuickCapture({
       setRambleStatus('Listening locally… click Stop & Transcribe when done.')
     } catch (failure) {
       if (mountedRef.current) setError(failure instanceof Error ? failure.message : String(failure))
+    } finally {
+      startingRecordRef.current = false
     }
   }
 
@@ -437,7 +451,7 @@ export function QuickCapture({
             role="tab"
             aria-selected={mode === 'nlp'}
             $active={mode === 'nlp'}
-            onClick={() => setMode('nlp')}
+            onClick={() => { cancelActiveRecording(); setMode('nlp') }}
           >
             <Sparkles size={12} aria-hidden="true" />
             NLP Quick Add

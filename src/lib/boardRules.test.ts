@@ -110,12 +110,17 @@ describe('boardRules plain-English parser', () => {
     )
     expect(negated.ok).toBe(false)
 
-    // Rejects silently dropped column qualifiers on card_created
+    // Rejects silently dropped qualifiers on card_created
     const scopedCreate = parsePlainEnglishRule(
       'When a card is created in Inbox, add tag #qa',
       DEFAULT_TASK_COLUMNS,
     )
     expect(scopedCreate.ok).toBe(false)
+    const qualifiedCreate = parsePlainEnglishRule(
+      'When a high-priority card is created, mark it done',
+      DEFAULT_TASK_COLUMNS,
+    )
+    expect(qualifiedCreate.ok).toBe(false)
   })
 
   it('formats structured rules back into clean plain English', () => {
