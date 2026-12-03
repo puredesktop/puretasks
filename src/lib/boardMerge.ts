@@ -91,5 +91,8 @@ export function mergeBoard(base: TasksStore, mine: TasksStore, theirs: TasksStor
     tasks: mergeById(base.tasks, mine.tasks, theirs.tasks, byId, mergeTask),
     activity: [...new Map([...theirs.activity, ...mine.activity].map(a => [a.id, a])).values()].sort((a, b) => b.at.localeCompare(a.at)),
     filterViews: mergeList(base.filterViews, mine.filterViews, theirs.filterViews, byId, stamped),
+    ...(base.rules?.length || mine.rules?.length || theirs.rules?.length
+      ? { rules: mergeList(base.rules, mine.rules, theirs.rules, byId, stamped) }
+      : {}),
   }
 }

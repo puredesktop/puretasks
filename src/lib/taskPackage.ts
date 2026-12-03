@@ -47,6 +47,7 @@ export function taskPackageContent(
       tasks: store.tasks.filter(task => task.projectId === project.id),
       activity: store.activity.filter(item => taskIds.has(item.taskId)),
       filterViews: store.filterViews ?? [],
+      ...(store.rules?.length ? { rules: store.rules } : {}),
       ...(revision ? { revision } : {}),
     },
     null,

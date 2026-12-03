@@ -11,9 +11,10 @@ const VIEWS: Array<{ id: TaskViewMode; label: string }> = [
   { id: 'calendar', label: 'Calendar' },
   { id: 'timeline', label: 'Timeline' },
   { id: 'activity', label: 'Activity' },
+  { id: 'rules', label: 'Rules' },
 ]
 
-const PLACE_NAMES: Partial<Record<TasksPlace, string>> = { myDay: 'Today', upcoming: 'Upcoming', review: 'Review', boards: 'All boards' }
+const PLACE_NAMES: Partial<Record<TasksPlace, string>> = { intake: 'Intake', myDay: 'Today', upcoming: 'Upcoming', review: 'Review', boards: 'All boards' }
 
 /**
  * The phone's single bar, at most 48px: sidebar, the board name (search takes its place while open), the view, search, and
