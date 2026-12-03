@@ -279,6 +279,10 @@ export const ViewTabs = styled.div`
 `
 
 export const ViewTab = styled.button<{ $on?: boolean }>`
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
   height: 28px;
   padding: 0 10px;
   border: 0;
@@ -286,7 +290,7 @@ export const ViewTab = styled.button<{ $on?: boolean }>`
   background: ${({ $on }) => ($on ? 'var(--p-chosen)' : 'transparent')};
   box-shadow: ${({ $on }) => ($on ? 'var(--p-chosen-edge)' : 'none')};
   color: ${({ $on }) => ($on ? 'var(--n-ink)' : 'var(--n-soft)')};
-  font: ${({ $on }) => ($on ? '600' : '500')} 13px var(--platform-typography-font-family);
+  font: 600 13px var(--platform-typography-font-family);
   cursor: pointer;
   &:hover { color: var(--n-ink); }
   &:focus-visible { outline: 2px solid var(--p-text); outline-offset: -2px; }
@@ -356,15 +360,192 @@ export const RailRow = styled.button<{ $on?: boolean }>`
   border-radius: 0;
   background: ${({ $on }) => ($on ? 'var(--p-chosen)' : 'transparent')};
   color: var(--tasks-ink);
-  font: ${({ $on }) => ($on ? '600' : '500')} 13px var(--platform-typography-font-family);
+  /* One weight on and off: the selected look is the chosen ground and edge, never bolder type, so the rail never jumps. */
+  font: 500 13px var(--platform-typography-font-family);
   text-align: left;
   cursor: pointer;
   box-shadow: ${({ $on }) => ($on ? 'var(--p-chosen-edge)' : 'none')};
   &:hover { background: ${({ $on }) => ($on ? 'var(--p-chosen)' : 'var(--n-hover)')}; }
   &:focus-visible { outline: 2px solid var(--tasks-acc); outline-offset: 1px; }
   span.name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  small { font-size: 11px; color: var(--tasks-faint); }
+  small { font-size: 11px; color: var(--tasks-faint); font-variant-numeric: tabular-nums; }
   @media (max-width: 600px) { flex-shrink: 0; max-width: 180px; }
+`
+
+/**
+ * A count beside a name. Quiet grey by default; amber ($tone="alert") when the count is work waiting on you, so the badge says
+ * "act here"; Tasks' colour when its row or tab is the open one. Tabular figures and a fixed floor, so a count changing never
+ * moves the words beside it.
+ */
+export const CountBadge = styled.span<{ $tone?: 'alert' | 'on' }>`
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 2px;
+  border: 1px solid ${({ $tone }) => ($tone === 'alert' ? 'var(--b-amber)' : $tone === 'on' ? 'var(--p-text)' : 'var(--n-line)')};
+  background: ${({ $tone }) => ($tone === 'alert' ? 'var(--b-amber)' : $tone === 'on' ? 'var(--p-text)' : 'var(--n-hover)')};
+  color: ${({ $tone }) => ($tone === 'alert' ? 'var(--b-on-amber)' : $tone === 'on' ? 'var(--p-on-text)' : 'var(--n-soft)')};
+  font: 600 11px/1 var(--platform-typography-font-family);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+`
+
+/**
+ * A segmented switch (capture mode, builder mode): square throughout, so the chosen segment's edge runs corner to corner with
+ * nothing rounding it off. One weight on and off.
+ */
+export const SegmentGroup = styled.div`
+  display: inline-flex;
+  flex: none;
+  max-width: 100%;
+  border: 1px solid var(--n-line);
+  border-radius: 0;
+  background: var(--n-sheet);
+`
+
+export const SegmentTab = styled.button<{ $active?: boolean }>`
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 0;
+  background: ${({ $active }) => ($active ? 'var(--p-chosen)' : 'transparent')};
+  box-shadow: ${({ $active }) => ($active ? 'var(--p-chosen-edge)' : 'none')};
+  color: ${({ $active }) => ($active ? 'var(--n-ink)' : 'var(--n-soft)')};
+  font: 600 12.5px var(--platform-typography-font-family);
+  white-space: nowrap;
+  cursor: pointer;
+  & + & { border-left: 1px solid var(--n-fence); }
+  &:hover { color: var(--n-ink); background: ${({ $active }) => ($active ? 'var(--p-chosen)' : 'var(--n-hover)')}; }
+  &:focus-visible { outline: 2px solid var(--p-text); outline-offset: -2px; }
+  svg { flex: none; }
+`
+
+/** A field that always shows its edge (capture, rule sentence): white sheet, hairline, Tasks' colour when focused. */
+export const BoxedInput = styled.input`
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--n-line);
+  border-radius: var(--pure-chrome-radius, 3px);
+  background: var(--n-sheet);
+  color: var(--n-ink);
+  font: 13px var(--platform-typography-font-family);
+  outline: none;
+  &::placeholder { color: var(--n-faint); }
+  &:hover:not(:disabled) { border-color: var(--n-strong); }
+  &:focus { border-color: var(--p-text); box-shadow: inset 0 0 0 1px var(--p-text); }
+  &:disabled { background: var(--n-panel); color: var(--n-faint); }
+  ${touchMedia} { min-height: 44px; }
+`
+
+/** A native select in the Phase 11 panels: the same edge and type as BoxedInput. */
+export const BoxedSelect = css`
+  box-sizing: border-box;
+  max-width: 100%;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--n-line);
+  border-radius: var(--pure-chrome-radius, 3px);
+  background: var(--n-sheet);
+  color: var(--n-ink);
+  font: 500 12.5px var(--platform-typography-font-family);
+  &:hover:not(:disabled) { border-color: var(--n-strong); }
+  &:focus { outline: none; border-color: var(--p-text); box-shadow: inset 0 0 0 1px var(--p-text); }
+`
+
+/** A panel inside a Phase 11 page (composer, dry-run, schedule): a sheet on the page's ground, hairline, square-ish. */
+export const PanelSection = styled.section<{ $emphasis?: boolean }>`
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 12px 14px;
+  border: 1px solid ${({ $emphasis }) => ($emphasis ? 'var(--p-text)' : 'var(--n-line)')};
+  border-radius: 3px;
+  background: var(--n-panel);
+  ${phoneMedia} { padding: 10px; }
+`
+
+/** A panel's own heading line: the panel's name in ink, any controls after it, wrapping as a unit on a phone. */
+export const PanelHead = styled.div`
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  h3, .panel-title {
+    margin: 0;
+    font: 600 13px var(--platform-typography-font-family);
+    color: var(--n-ink);
+  }
+`
+
+/** A row of buttons that wraps cleanly: never wider than its box. */
+export const ActionRow = styled.div`
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+`
+
+/** A Phase 11 page (Intake, Rules): one scrolling column, readable width, never wider than the screen. */
+export const PlacePage = styled.div`
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 4px 8px 28px 0;
+  > * { max-width: 920px; }
+  ${phoneMedia} { gap: 10px; padding: 2px 0 20px; }
+  [data-phone] & { gap: 10px; padding: 2px 0 20px; }
+  code {
+    padding: 0 3px;
+    border: 1px solid var(--n-fence);
+    border-radius: 2px;
+    background: var(--n-hover);
+    color: var(--n-ink);
+    font: 11.5px var(--tasks-mono);
+  }
+`
+
+/** A page's header: kicker and serif title, then its actions; the actions drop beneath on a phone instead of squeezing. */
+export const PlaceHeader = styled.header`
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+  min-width: 0;
+  .titles { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto; }
+  ${narrowMedia} { align-items: flex-start; .actions { margin-left: 0; flex: 1 0 100%; } }
+`
+
+/** A page's lede: the place in one or two sentences, at reading measure. */
+export const Lede = styled.p`
+  margin: 0;
+  max-width: 68ch;
+  font: 13px/1.5 var(--platform-typography-font-family);
+  color: var(--n-soft);
+  text-wrap: pretty;
 `
 
 export const RailDot = styled.span<{ $color?: string }>`
@@ -1049,6 +1230,21 @@ export const Prose = styled.textarea`
   outline: none;
   &:hover { background: var(--tasks-well); }
   &:focus { background: var(--tasks-card); border-color: var(--tasks-acc); }
+`
+
+export const TextArea = styled.textarea`
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 72px;
+  padding: 8px 10px;
+  border-radius: var(--pure-chrome-radius, 3px);
+  border: 1px solid var(--tasks-line);
+  background: var(--tasks-card);
+  font: 13px/1.5 var(--platform-typography-font-family);
+  color: var(--tasks-ink);
+  resize: vertical;
+  outline: none;
+  &:focus { border-color: var(--tasks-acc); }
 `
 
 /* ── Cross-board places ──────────────────────────────────────────────── */

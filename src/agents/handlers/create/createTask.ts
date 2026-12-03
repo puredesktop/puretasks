@@ -4,6 +4,7 @@ import type {
   AgentToolInvokeContext,
 } from '@purescience/platform-ui/bridge/react/usePlatformAgentTools'
 import { createTaskAgentMutation } from '../../../lib/agentWriteTools'
+import { applyEnabledRulesForEvent } from '../../../lib/boardRules'
 import type { TaskPriority, TaskRepeat } from '../../../types'
 import type { TasksAgentToolContext } from '../../context'
 import {
@@ -22,8 +23,8 @@ export async function createTaskHandler(
   context: TasksAgentToolContext,
   { arguments: args }: AgentToolInvokeContext,
 ): Promise<AgentToolHandlerResult> {
-  const result = await persistAgentMutation(context, store =>
-    createTaskAgentMutation(
+  const result = await persistAgentMutation(context, store => {
+    const mutation = createTaskAgentMutation(
       store,
       {
         title: requiredString(args, 'title'),
@@ -43,7 +44,19 @@ export async function createTaskHandler(
         remindAt: optionalStringOrNull(args, 'remindAt'),
       },
       context.activeProject.id,
-    ),
-  )
+    )
+    const createdTask = mutation.result.task
+    const evaluated = applyEnabledRulesForEvent(mutation.store, {
+      type: 'card_created',
+      taskId: createdTask.id,
+    })
+    if (evaluated.nextStore === mutation.store) return mutation
+    const updatedTask = evaluated.nextStore.tasks.find(t => t.id === createdTask.id) ?? createdTask
+    return {
+      ...mutation,
+      store: evaluated.nextStore,
+      result: { ...mutation.result, task: updatedTask },
+    }
+  })
   return { content: formatAgentToolJson(compactMutationReply(result)) }
 }

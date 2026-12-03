@@ -22,6 +22,7 @@ import {
   createTaskCommentAgentMutation,
   updateTaskAgentMutation,
 } from '../lib/agentWriteTools'
+import { applyEnabledRulesForEvent } from '../lib/boardRules'
 import {
   blocks,
   checklistProgress,
@@ -1038,8 +1039,11 @@ const fn_captureStructuredTask = defineAppFunction<TasksAgentToolContext>({
         },
         activeProjectId,
       )
-      next = createdMain.store
       const mainId = createdMain.result.task.id
+      next = applyEnabledRulesForEvent(createdMain.store, {
+        type: 'card_created',
+        taskId: mainId,
+      }).nextStore
 
       for (const spec of checklistsSpec) {
         const res = createTaskChecklistAgentMutation(next, {

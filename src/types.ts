@@ -9,6 +9,7 @@ export type TaskViewMode =
   | 'timeline'
   | 'files'
   | 'activity'
+  | 'rules'
 
 export type TaskLinkType =
   | 'file'
@@ -132,6 +133,53 @@ export interface TaskActivity {
   text: string
 }
 
+export type RuleTriggerType =
+  | 'card_moved_to_column'
+  | 'card_created'
+  | 'card_overdue'
+  | 'tag_added'
+  | 'priority_set'
+  | 'subtasks_all_completed'
+
+export interface RuleTrigger {
+  type: RuleTriggerType
+  columnId?: TaskStatus
+  tag?: string
+  priority?: TaskPriority
+}
+
+export type RuleActionType =
+  | 'set_priority'
+  | 'add_tag'
+  | 'move_to_column'
+  | 'set_due_offset_days'
+  | 'assign_to'
+  | 'mark_done'
+  | 'flag_attention'
+
+export interface RuleAction {
+  type: RuleActionType
+  priority?: TaskPriority
+  tag?: string
+  columnId?: TaskStatus
+  days?: number
+  assignee?: string
+  flagNote?: string
+}
+
+export interface BoardRule {
+  id: string
+  name: string
+  plainEnglish: string
+  enabled: boolean
+  trigger: RuleTrigger
+  actions: RuleAction[]
+  createdAt: string
+  updatedAt: string
+  runCount: number
+  lastRunAt?: string
+}
+
 /**
  * One `.tasks` package holds exactly one board: `projects` always carries a
  * single project (the board), and every task belongs to it.
@@ -144,6 +192,8 @@ export interface TasksStore {
   activity: TaskActivity[]
   /** Named views store filter definitions only; task cards remain the source of truth. */
   filterViews?: TaskFilterView[]
+  /** Local zero-cap board automation rules (Plain-English Local Butler). */
+  rules?: BoardRule[]
 }
 
 export interface TaskFilters {
@@ -174,7 +224,7 @@ export interface TaskFilterView {
 }
 
 /** Where the app is: one board, or a cross-board place. */
-export type TasksPlace = 'board' | 'myDay' | 'upcoming' | 'review' | 'boards'
+export type TasksPlace = 'board' | 'intake' | 'myDay' | 'upcoming' | 'review' | 'boards'
 /** The look: frosted over the desk, or flat paper on a plain ground. Unset follows the system. */
 export type TasksAppearance = 'glass' | 'solid'
 

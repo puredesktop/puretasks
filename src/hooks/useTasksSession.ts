@@ -20,6 +20,9 @@ import {
   visibleTasksForProject,
 } from '../lib/taskModel'
 import type {
+  BoardRule,
+  RuleAction,
+  RuleTrigger,
   SuiteTask,
   TaskFilterDefinition,
   TaskFilterView,
@@ -34,6 +37,14 @@ import type {
   TasksAppSettings,
   TasksStore,
 } from '../types'
+import {
+  applyBoardRule,
+  applyEnabledRulesForEvent,
+  createBoardRule,
+  undoBoardRuleRun,
+  type RuleDryRunResult,
+  type RuleUndoSnapshot,
+} from '../lib/boardRules'
 import { useEffect } from 'react'
 import { mapConcurrent } from '../lib/mapConcurrent'
 
@@ -144,6 +155,20 @@ export interface TasksSessionState {
   addLink: (taskId: string, link: Omit<TaskResourceLink, 'id'>) => Promise<void>
   removeLink: (taskId: string, linkId: string) => Promise<void>
   openLink: (link: TaskResourceLink) => Promise<void>
+  /** Zero-cap local board automation rules (Plain-English Local Butler). */
+  rules: BoardRule[]
+  ruleUndoStack: RuleUndoSnapshot[]
+  addRule: (input: {
+    name?: string
+    plainEnglish?: string
+    trigger: RuleTrigger
+    actions: RuleAction[]
+    enabled?: boolean
+  }) => Promise<BoardRule>
+  toggleRule: (ruleId: string, enabled?: boolean) => Promise<void>
+  deleteRule: (ruleId: string) => Promise<void>
+  applyRule: (ruleId: string) => Promise<{ dryRun: RuleDryRunResult; snapshot: RuleUndoSnapshot | null }>
+  undoRuleRun: (snapshotId?: string) => Promise<RuleUndoSnapshot | null>
 }
 
 function resolveFilters(settings: TasksAppSettings): TaskFilters {
@@ -184,6 +209,14 @@ export function useTasksSession({
   const [viewMode, setViewModeState] = useState<TaskViewMode>(
     initialSettings.viewMode ?? 'board',
   )
+  const [ruleUndoStack, setRuleUndoStack] = useState<RuleUndoSnapshot[]>([])
+  const ruleUndoRef = useRef<RuleUndoSnapshot[]>([])
+  const pushRuleSnapshots = useCallback((snapshots: readonly RuleUndoSnapshot[]) => {
+    if (!snapshots.length) return
+    const next = [...snapshots.slice().reverse(), ...ruleUndoRef.current].slice(0, 30)
+    ruleUndoRef.current = next
+    setRuleUndoStack(next)
+  }, [])
   const activeProject = store.projects[0]
   const columns = useMemo(() => taskColumnsForStore(store), [store])
   const visibleColumns = useMemo(
@@ -235,6 +268,8 @@ export function useTasksSession({
       if (!options?.keepBoard) {
         boardGeneration.current += 1
         setBoardRevision(boardGeneration.current)
+        ruleUndoRef.current = []
+        setRuleUndoStack([])
       }
       storeRef.current = next
       setStore(next)
@@ -385,16 +420,22 @@ export function useTasksSession({
         )
         createdId = task.id
         const activity = createActivity(task.id, 'create', 'Created task')
-        return {
+        const baseStore: TasksStore = {
           ...current,
           tasks: [task, ...current.tasks],
           activity: [activity, ...current.activity],
         }
+        const evaluated = applyEnabledRulesForEvent(baseStore, {
+          type: 'card_created',
+          taskId: task.id,
+        })
+        if (evaluated.snapshots.length) pushRuleSnapshots(evaluated.snapshots)
+        return evaluated.nextStore
       })
       if (createdId && generation === boardGeneration.current) setSelectedTask(createdId)
       return createdId
     },
-    [applyStoreUpdate, setSelectedTask],
+    [applyStoreUpdate, pushRuleSnapshots, setSelectedTask],
   )
 
   const createColumn = useCallback(
@@ -524,14 +565,45 @@ export function useTasksSession({
       taskId: string,
       patch: Parameters<TasksSessionState['updateTask']>[1],
     ) => {
-      await applyStoreUpdate(current => ({
-        ...current,
-        tasks: current.tasks.map(task =>
-          task.id === taskId ? updateTaskDetails(task, patch) : task,
-        ),
-      }))
+      await applyStoreUpdate(current => {
+        const prior = current.tasks.find(t => t.id === taskId)
+        if (!prior) return current
+        let next: TasksStore = {
+          ...current,
+          tasks: current.tasks.map(task =>
+            task.id === taskId ? updateTaskDetails(task, patch) : task,
+          ),
+        }
+        const snapshots: RuleUndoSnapshot[] = []
+        if (patch.labels) {
+          const prevSet = new Set(prior.labels.map(l => l.toLowerCase()))
+          const addedTags = patch.labels.filter(l => !prevSet.has(l.toLowerCase()))
+          if (addedTags.length) {
+            const res = applyEnabledRulesForEvent(next, { type: 'tag_added', taskId, addedTags })
+            next = res.nextStore
+            snapshots.push(...res.snapshots)
+          }
+        }
+        if (patch.priority && patch.priority !== prior.priority) {
+          const res = applyEnabledRulesForEvent(next, { type: 'priority_set', taskId, priority: patch.priority })
+          next = res.nextStore
+          snapshots.push(...res.snapshots)
+        }
+        if (patch.checklists) {
+          const res = applyEnabledRulesForEvent(next, { type: 'subtasks_all_completed', taskId })
+          next = res.nextStore
+          snapshots.push(...res.snapshots)
+        }
+        if (patch.dueAt !== undefined && patch.dueAt !== prior.dueAt) {
+          const res = applyEnabledRulesForEvent(next, { type: 'card_overdue', taskId })
+          next = res.nextStore
+          snapshots.push(...res.snapshots)
+        }
+        if (snapshots.length) pushRuleSnapshots(snapshots)
+        return next
+      })
     },
-    [applyStoreUpdate],
+    [applyStoreUpdate, pushRuleSnapshots],
   )
 
   const moveTask = useCallback(
@@ -566,7 +638,7 @@ export function useTasksSession({
               now,
             )
           : null
-        return {
+        const baseStore: TasksStore = {
           ...current,
           tasks: [
             ...(reborn ? [reborn] : []),
@@ -578,10 +650,29 @@ export function useTasksSession({
             ...current.activity,
           ],
         }
+        const snapshots: RuleUndoSnapshot[] = []
+        let next = baseStore
+        const moveEval = applyEnabledRulesForEvent(next, {
+          type: 'card_moved_to_column',
+          taskId,
+          columnId: status,
+        })
+        next = moveEval.nextStore
+        snapshots.push(...moveEval.snapshots)
+        if (done && task.parentId) {
+          const parentEval = applyEnabledRulesForEvent(next, {
+            type: 'subtasks_all_completed',
+            taskId: task.parentId,
+          })
+          next = parentEval.nextStore
+          snapshots.push(...parentEval.snapshots)
+        }
+        if (snapshots.length) pushRuleSnapshots(snapshots)
+        return next
       })
       return true
     },
-    [applyStoreUpdate],
+    [applyStoreUpdate, pushRuleSnapshots],
   )
 
   const moveTasks = useCallback(
@@ -633,11 +724,37 @@ export function useTasksSession({
     [applyStoreUpdate],
   )
 
-  // Once a board is open, done cards past the archive window leave it.
+  // Once a board is open, done cards past the archive window leave it,
+  // and enabled overdue rules sweep on open and periodically while the board stays open.
   useEffect(() => {
-    const timer = setTimeout(() => { void archiveDone() }, 1500)
-    return () => clearTimeout(timer)
-  }, [archiveDone, activeProject.id])
+    const sweepOverdue = () => {
+      const current = storeRef.current
+      const overdueRules = (current.rules ?? []).filter(r => r.enabled && r.trigger.type === 'card_overdue')
+      if (!overdueRules.length) return
+      void applyStoreUpdate(live => {
+        let next = live
+        const snapshots: RuleUndoSnapshot[] = []
+        for (const rule of (live.rules ?? []).filter(r => r.enabled && r.trigger.type === 'card_overdue')) {
+          const applied = applyBoardRule(next, rule)
+          if (applied.snapshot) {
+            next = applied.nextStore
+            snapshots.push(applied.snapshot)
+          }
+        }
+        if (snapshots.length) pushRuleSnapshots(snapshots)
+        return next
+      })
+    }
+    const timer = setTimeout(() => {
+      void archiveDone()
+      sweepOverdue()
+    }, 1500)
+    const interval = setInterval(sweepOverdue, 60_000)
+    return () => {
+      clearTimeout(timer)
+      clearInterval(interval)
+    }
+  }, [archiveDone, activeProject.id, applyStoreUpdate, pushRuleSnapshots])
 
   const createMissionForTask = useCallback(
     async (taskId: string, kind: MissionKind) => {
@@ -749,7 +866,7 @@ export function useTasksSession({
         sequence.splice(insertIndex, 0, movingTask)
         const orders = new Map(sequence.map((task, index) => [task.id, (index + 1) * 1000]))
         const now = nowIso()
-        return {
+        const baseStore: TasksStore = {
           ...current,
           tasks: current.tasks.map(task =>
             task.id === taskId
@@ -769,9 +886,29 @@ export function useTasksSession({
               ]
             : current.activity,
         }
+        if (!statusChanged) return baseStore
+        const snapshots: RuleUndoSnapshot[] = []
+        let next = baseStore
+        const moveEval = applyEnabledRulesForEvent(next, {
+          type: 'card_moved_to_column',
+          taskId,
+          columnId: status,
+        })
+        next = moveEval.nextStore
+        snapshots.push(...moveEval.snapshots)
+        if (done && movingTask.parentId) {
+          const parentEval = applyEnabledRulesForEvent(next, {
+            type: 'subtasks_all_completed',
+            taskId: movingTask.parentId,
+          })
+          next = parentEval.nextStore
+          snapshots.push(...parentEval.snapshots)
+        }
+        if (snapshots.length) pushRuleSnapshots(snapshots)
+        return next
       })
     },
-    [applyStoreUpdate],
+    [applyStoreUpdate, pushRuleSnapshots],
   )
 
   const deleteTask = useCallback(
@@ -832,6 +969,90 @@ export function useTasksSession({
     })
   }, [])
 
+  const addRule = useCallback(
+    async (input: {
+      name?: string
+      plainEnglish?: string
+      trigger: RuleTrigger
+      actions: RuleAction[]
+      enabled?: boolean
+    }) => {
+      const rule = createBoardRule(input, taskColumnsForStore(storeRef.current), nowIso())
+      await applyStoreUpdate(current => ({
+        ...current,
+        rules: [rule, ...(current.rules ?? [])],
+      }))
+      return rule
+    },
+    [applyStoreUpdate],
+  )
+
+  const toggleRule = useCallback(
+    async (ruleId: string, enabled?: boolean) => {
+      await applyStoreUpdate(current => {
+        const rules = current.rules ?? []
+        if (!rules.some(r => r.id === ruleId)) return current
+        return {
+          ...current,
+          rules: rules.map(r =>
+            r.id === ruleId
+              ? { ...r, enabled: enabled ?? !r.enabled, updatedAt: nowIso() }
+              : r,
+          ),
+        }
+      })
+    },
+    [applyStoreUpdate],
+  )
+
+  const deleteRule = useCallback(
+    async (ruleId: string) => {
+      await applyStoreUpdate(current => {
+        const rules = current.rules ?? []
+        if (!rules.some(r => r.id === ruleId)) return current
+        return {
+          ...current,
+          rules: rules.filter(r => r.id !== ruleId),
+        }
+      })
+    },
+    [applyStoreUpdate],
+  )
+
+  const applyRule = useCallback(
+    async (ruleId: string) => {
+      let result: { dryRun: RuleDryRunResult; snapshot: RuleUndoSnapshot | null } = {
+        dryRun: { ruleId, ruleName: '', matchedCount: 0, affectedCount: 0, diffs: [] },
+        snapshot: null,
+      }
+      await applyStoreUpdate(current => {
+        const rule = (current.rules ?? []).find(r => r.id === ruleId)
+        if (!rule) return current
+        const applied = applyBoardRule(current, rule)
+        result = { dryRun: applied.dryRun, snapshot: applied.snapshot }
+        if (applied.snapshot) pushRuleSnapshots([applied.snapshot])
+        return applied.nextStore
+      })
+      return result
+    },
+    [applyStoreUpdate, pushRuleSnapshots],
+  )
+
+  const undoRuleRun = useCallback(
+    async (snapshotId?: string) => {
+      const target = snapshotId
+        ? ruleUndoRef.current.find(s => s.id === snapshotId)
+        : ruleUndoRef.current[0]
+      if (!target) return null
+      await applyStoreUpdate(current => undoBoardRuleRun(current, target))
+      const remaining = ruleUndoRef.current.filter(s => s.id !== target.id)
+      ruleUndoRef.current = remaining
+      setRuleUndoStack(remaining)
+      return target
+    },
+    [applyStoreUpdate],
+  )
+
   return {
     store,
     storePath: boardPath,
@@ -880,5 +1101,12 @@ export function useTasksSession({
     addLink,
     removeLink,
     openLink,
+    rules: store.rules ?? [],
+    ruleUndoStack,
+    addRule,
+    toggleRule,
+    deleteRule,
+    applyRule,
+    undoRuleRun,
   }
 }

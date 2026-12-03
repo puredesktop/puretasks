@@ -25,6 +25,9 @@ import { boardAgentRefs } from '../agentRefs'
 import { GlassActivityView } from './glass/GlassActivityView'
 import { GlassCalendarView } from './glass/GlassCalendarView'
 import { GlassTimelineView } from './glass/GlassTimelineView'
+import { IntakeQueueView } from './glass/IntakeQueueView'
+import { BoardRulesView } from './glass/BoardRulesView'
+import { useIntakeQueue } from '../hooks/useIntakeQueue'
 
 /** A narrow window starts with its side panels put away, until the person says otherwise. */
 const narrowWindow = (): boolean => typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 760px)').matches
@@ -89,6 +92,7 @@ export function PureTasksShell({ session, board, boards, boardsLoading, boardsEr
     toastTimer.current = setTimeout(() => setToast(null), 2600)
   }, [])
   useEffect(() => () => { if (toastTimer.current) clearTimeout(toastTimer.current) }, [])
+  const intake = useIntakeQueue(session, onToast)
   const setPlace = useCallback((next: TasksPlace) => { if (compact) { setMiniPlace(next === 'myDay' ? 'myDay' : 'board'); setPeek(null); return } setPlaceState(next); setPeek(null); setSelection(new Set()); void saveSettings({ place: next }).catch(() => undefined) }, [compact, saveSettings])
 
   useEffect(() => {
@@ -163,10 +167,11 @@ export function PureTasksShell({ session, board, boards, boardsLoading, boardsEr
 
   const cross = useMemo(() => crossBoardTasks(boards, board.path).filter(entry => !entry.done), [boards, board.path])
   const counts = useMemo(() => ({
+    intake: intake.pendingCount,
     myDay: cross.filter(entry => dueBucket(entry.task) === 'overdue' || dueBucket(entry.task) === 'today' || chosenToday.has(taskRef(entry))).length,
     upcoming: cross.filter(entry => { const bucket = dueBucket(entry.task); return bucket === 'tomorrow' || bucket === 'week' || bucket === 'later' }).length,
     review: cross.filter(entry => isReviewStatus(entry.store, entry.task.status)).length,
-  }), [cross, chosenToday])
+  }), [cross, chosenToday, intake.pendingCount])
 
   const summary = (() => {
     const open = session.visibleTasks.filter(task => !session.isDoneStatus(task.status))
@@ -188,26 +193,28 @@ export function PureTasksShell({ session, board, boards, boardsLoading, boardsEr
       <div style={{ display: 'contents' }} {...compactPart(compact, 'hide')}>
       {phone
         ? <MobileTopBar session={session} place={place} railOpen={railOpen} onToggleRail={toggleRail} boardName={board.title} onOpenSwitcher={board.openSwitcher} onNewTask={() => void newTask()} searchRef={searchRef} />
-        : <TasksTopBar session={session} place={place} railOpen={railOpen} onToggleRail={toggleRail} boardName={board.title} onOpenSwitcher={board.openSwitcher} onNewTask={() => void newTask()} searchRef={searchRef} />}
-      {capturing ? <QuickCapture key={session.activeProject.id} session={session} boardName={board.title} onClose={() => setCapturing(false)} onCreated={id => { setCapturing(false); openTask(id) }} /> : null}
+        : <TasksTopBar session={session} place={place} railOpen={railOpen} onToggleRail={toggleRail} boardName={board.title} onOpenSwitcher={board.openSwitcher} onNewTask={() => void newTask()} onOpenIntake={() => setPlace('intake')} intakeCount={intake.pendingCount} searchRef={searchRef} />}
+      {capturing ? <QuickCapture key={session.activeProject.id} session={session} boardName={board.title} intake={intake} onClose={() => setCapturing(false)} onCreated={id => { setCapturing(false); openTask(id) }} onSentToIntake={count => { setCapturing(false); onToast(`Queued ${count} proposal${count === 1 ? '' : 's'} in Intake`) }} /> : null}
       </div>
       <Body onMouseDown={() => { if (peek) setPeek(null) }}>
         {railOpen ? <div style={{ display: 'contents' }} {...compactPart(compact, 'hide')}><TasksRail place={place} boards={boards} openPath={board.path} counts={counts} onPlace={setPlace} onOpenBoard={path => { setPlace('board'); if (path !== board.path) onOpenBoard(path) }} /></div> : null}
         <Main {...compactPart(compact, 'main')} {...(place === 'board' ? boardAgentRefs({ path: board.path, projectId: session.activeProject.id, name: board.title, open: true }) : {})}>
           {place === 'board' ? (
             <>
-              <div style={{ display: 'contents' }} {...compactPart(compact, 'hide')}><FilterBar session={session} groupBy={groupBy} swimlanes={swimlanes} onGroupBy={setGroupBy} onSwimlanes={setSwimlanes} selection={selection} onClearSelection={() => setSelection(new Set())} onToast={onToast} summary={summary} phone={phone} /></div>
+              {viewMode !== 'rules' ? <div style={{ display: 'contents' }} {...compactPart(compact, 'hide')}><FilterBar session={session} groupBy={groupBy} swimlanes={swimlanes} onGroupBy={setGroupBy} onSwimlanes={setSwimlanes} selection={selection} onClearSelection={() => setSelection(new Set())} onToast={onToast} summary={summary} phone={phone} /></div> : null}
               {viewMode === 'board' ? <GlassBoardView session={session} phone={phone} callbacks={{ onOpenTask: openTask, onPeek: (taskId, rect) => setPeek({ taskId, rect }), onDragBegin: () => setPeek(null), selection, onToggleSelect: toggleSelect, onToast, swimlanes }} /> : null}
               {viewMode === 'list' ? <GlassListView session={session} groupBy={groupBy} onOpenTask={openTask} /> : null}
               {viewMode === 'calendar' ? <GlassCalendarView session={session} onOpenTask={openTask} /> : null}
               {viewMode === 'timeline' ? <GlassTimelineView session={session} onOpenTask={openTask} /> : null}
               {viewMode === 'activity' || viewMode === 'files' ? <GlassActivityView session={session} onOpenTask={openTask} /> : null}
+              {viewMode === 'rules' ? <BoardRulesView session={session} onToast={onToast} /> : null}
             </>
           ) : null}
-          {place !== 'board' && place !== 'boards' && (boardsLoading || boardsError || boards.some(entry => entry.error)) ? <div role={boardsError || boards.some(entry => entry.error) ? 'alert' : 'status'} style={{ padding: '8px 0', fontSize: 12 }}>
+          {place !== 'board' && place !== 'boards' && place !== 'intake' && (boardsLoading || boardsError || boards.some(entry => entry.error)) ? <div role={boardsError || boards.some(entry => entry.error) ? 'alert' : 'status'} style={{ padding: '8px 0', fontSize: 12 }}>
             {boardsLoading ? 'Refreshing boards…' : boardsError ?? 'Some boards could not be read. This view may be incomplete.'}
             {onRetryBoards && !boardsLoading ? <button type="button" onClick={() => void onRetryBoards()}>Retry</button> : null}
           </div> : null}
+          {place === 'intake' ? <IntakeQueueView session={session} boardName={board.title} intake={intake} onInspectTask={taskId => { setPlace('board'); openTask(taskId) }} onToast={onToast} /> : null}
           {place === 'review' ? <ReviewView boards={boards} openPath={board.path} onOpen={openCross} /> : null}
           {place === 'myDay' ? <MyDayView session={session} boards={boards} openPath={board.path} chosen={chosenToday} onChoose={chooseForDay} onOpen={openCross} onToast={onToast} /> : null}
           {place === 'upcoming' ? <UpcomingView boards={boards} openPath={board.path} onOpen={openCross} /> : null}

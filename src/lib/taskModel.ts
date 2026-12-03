@@ -1,5 +1,7 @@
 import { DEFAULT_PROJECT_NAME } from '../constants'
 import type {
+  BoardRule,
+  RuleAction,
   SuiteTask,
   TaskActivity,
   TaskChecklist,
@@ -154,6 +156,7 @@ export function normalizeTasksStore(
     ? candidate.activity.filter(isActivity)
     : []
   const filterViews = normalizeTaskFilterViews(candidate.filterViews)
+  const rules = normalizeStoredRules(candidate.rules)
   if (projects.length === 0) {
     const fallback = createProject(DEFAULT_PROJECT_NAME, '', now)
     return {
@@ -163,6 +166,7 @@ export function normalizeTasksStore(
       tasks: tasks.map(task => ({ ...task, projectId: fallback.id })),
       activity,
       filterViews,
+      ...(rules.length ? { rules } : {}),
     }
   }
   const projectIds = new Set(projects.map(project => project.id))
@@ -173,7 +177,60 @@ export function normalizeTasksStore(
     tasks: tasks.filter(task => projectIds.has(task.projectId)),
     activity,
     filterViews,
+    ...(rules.length ? { rules } : {}),
   }
+}
+
+const VALID_RULE_TRIGGERS = new Set([
+  'card_moved_to_column',
+  'card_created',
+  'card_overdue',
+  'tag_added',
+  'priority_set',
+  'subtasks_all_completed',
+])
+
+const VALID_RULE_ACTIONS = new Set([
+  'set_priority',
+  'add_tag',
+  'move_to_column',
+  'set_due_offset_days',
+  'assign_to',
+  'mark_done',
+  'flag_attention',
+])
+
+function normalizeStoredRules(value: unknown): BoardRule[] {
+  if (!Array.isArray(value)) return []
+  const seen = new Set<string>()
+  const out: BoardRule[] = []
+  for (const item of value) {
+    if (!item || typeof item !== 'object') continue
+    const r = item as Partial<BoardRule>
+    if (typeof r.id !== 'string' || !r.id.trim() || seen.has(r.id)) continue
+    if (!r.trigger || typeof r.trigger !== 'object' || !VALID_RULE_TRIGGERS.has(r.trigger.type)) continue
+    if (!Array.isArray(r.actions) || r.actions.length === 0) continue
+    const actions = r.actions.filter(
+      (a): a is RuleAction => Boolean(a && typeof a === 'object' && VALID_RULE_ACTIONS.has(a.type)),
+    )
+    if (!actions.length) continue
+    seen.add(r.id)
+    const createdAt = typeof r.createdAt === 'string' ? r.createdAt : new Date().toISOString()
+    const updatedAt = typeof r.updatedAt === 'string' ? r.updatedAt : createdAt
+    out.push({
+      id: r.id,
+      name: typeof r.name === 'string' && r.name.trim() ? r.name.trim() : 'Board rule',
+      plainEnglish: typeof r.plainEnglish === 'string' ? r.plainEnglish : '',
+      enabled: typeof r.enabled === 'boolean' ? r.enabled : true,
+      trigger: { ...r.trigger },
+      actions: actions.map(a => ({ ...a })),
+      createdAt,
+      updatedAt,
+      runCount: typeof r.runCount === 'number' && Number.isFinite(r.runCount) ? Math.max(0, Math.floor(r.runCount)) : 0,
+      ...(typeof r.lastRunAt === 'string' ? { lastRunAt: r.lastRunAt } : {}),
+    })
+  }
+  return out
 }
 
 export function normalizeTaskFilterViews(value: unknown): TaskFilterView[] {

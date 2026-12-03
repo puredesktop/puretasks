@@ -17,7 +17,13 @@ import { PALETTE_DARK, PALETTE_LIGHT } from './palette.generated'
  */
 
 const NEUTRAL_LIGHT = `--n-ground: #eef0f2; --n-panel: #f6f7f8; --n-sheet: #ffffff; --n-hover: #eef0f2; --n-selected: #e6e8eb; --n-line: #c8ccd2; --n-fence: #e2e5e8; --n-strong: #8d939b; --n-ink: #14171a; --n-soft: #474c54; --n-faint: #666c75; --n-disabled: #8d939b; --n-text-selection: #d3d7dc; --n-btn-line: #c3c8cf; --n-btn-foot: #a7adb5; --n-zebra: rgb(0 0 0 / 0.025);`
-const NEUTRAL_DARK = `--n-ground: #141414; --n-panel: #212121; --n-sheet: #1c1c1c; --n-hover: #262626; --n-selected: #303030; --n-line: #3a3a3a; --n-fence: #2b2b2b; --n-strong: #6e6e6e; --n-ink: #ededed; --n-soft: #c2c2c2; --n-faint: #9c9c9c; --n-disabled: #7d7d7d; --n-text-selection: #4a4a4a; --n-btn-line: #3a3a3a; --n-btn-foot: #5a5a5a; --n-zebra: rgb(255 255 255 / 0.03);`
+/**
+ * Sepia (html[data-platform-surface-palette='sepia'], or a host that names the theme itself): the same roles, warm paper and
+ * brown ink taken from the shell's sepia palette. Plain values, so a sheet never resolves to cold grey through an unset token.
+ * Lines stay a step darker than the paper so every surface keeps a crisp edge.
+ */
+const NEUTRAL_SEPIA = `--n-ground: #f4ecd8; --n-panel: #f7f0e1; --n-sheet: #fcf8ef; --n-hover: #f1e8d4; --n-selected: #eadfc6; --n-line: #d6c7a8; --n-fence: #e7dcc4; --n-strong: #a08d6c; --n-ink: #33260f; --n-soft: #5a4a30; --n-faint: #75654a; --n-disabled: #a8977a; --n-text-selection: #e6d6b0; --n-btn-line: #d2c3a5; --n-btn-foot: #b39f7e; --n-zebra: rgb(90 60 20 / 0.035);`
+const NEUTRAL_DARK =`--n-ground: #141414; --n-panel: #212121; --n-sheet: #1c1c1c; --n-hover: #262626; --n-selected: #303030; --n-line: #3a3a3a; --n-fence: #2b2b2b; --n-strong: #6e6e6e; --n-ink: #ededed; --n-soft: #c2c2c2; --n-faint: #9c9c9c; --n-disabled: #7d7d7d; --n-text-selection: #4a4a4a; --n-btn-line: #3a3a3a; --n-btn-foot: #5a5a5a; --n-zebra: rgb(255 255 255 / 0.03);`
 
 /** Tasks' colour on everything the frame draws in the app's colour: the wordmark, the desk dot, the main action. */
 const FRAME = `--app-acc: var(--p-text); --app-bg: var(--n-panel); --app-text: var(--p-deep); --app-block: var(--p-deep); --app-primary-fill: var(--p-text); --pure-chrome-accent: var(--p-text); --pure-chrome-on-accent: var(--p-on-text);`
@@ -207,6 +213,9 @@ export const TasksStyles = createGlobalStyle`
     ${FRAME}
   }
   :root:not([data-platform-theme='dark']) { ${PALETTE_LIGHT} ${NEUTRAL_LIGHT} }
+  :root[data-platform-surface-palette='sepia']:not([data-platform-theme='dark']),
+  :root[data-platform-theme='sepia'],
+  :root[data-theme='sepia']:not([data-platform-theme='dark']) { ${NEUTRAL_SEPIA} }
   :root body { ${ROLES} }
   /* The frame again: the platform names this app's colour on [data-app] too. */
   :root [data-app] { ${FRAME} }
