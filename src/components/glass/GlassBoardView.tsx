@@ -1,13 +1,13 @@
-import { Fragment, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import { Check, MoreHorizontal, Plus } from 'lucide-react'
 import type { TasksSessionState } from '../../hooks/useTasksSession'
 import { checklistProgress, columnAtLimit, columnLoad, isReviewColumn, TASK_STATUSES } from '../../lib/taskModel'
+import { phoneLaneTabs, resolvePhoneLane } from '../../lib/phoneLanes'
 import type { SuiteTask, TaskColumn, TaskStatus } from '../../types'
 import { columnAgentRefs, taskAgentRefs } from '../../agentRefs'
 import { CardChips } from './cardBits'
 import type { Swimlanes } from './FilterBar'
-import { AddRow, BoardGrid, Card, CardList, CardMeta, ColumnHead, ColumnTitleField, DropSlot, GlassColumn, IconBtn, Lane, LaneHead, MenuHead, MenuItem, MenuRule, Pick, Popover, Progress, QuickAdd, Wip } from './glassStyles'
-
+import { AddRow, BoardGrid, Card, CardList, CardMeta, ColumnHead, ColumnTitleField, DropSlot, GlassColumn, IconBtn, Lane, LaneCount, LaneHead, LaneStrip, LaneTab, MenuHead, MenuItem, MenuRule, MobileQuickAdd, PhoneLane, Pick, Popover, Progress, QuickAdd, Wip } from './glassStyles'
 export interface BoardCallbacks {
   onOpenTask: (taskId: string) => void
   onPeek: (taskId: string, rect: DOMRect) => void
@@ -66,8 +66,20 @@ export function GlassCard({ task, session, selected, picked, picking, dragging, 
 }
 
 /** The board: frosted columns with WIP limits, drag and drop that respects them, quick add, and optional swimlanes. */
-export function GlassBoardView({ session, callbacks }: { session: TasksSessionState; callbacks: BoardCallbacks }): React.ReactElement {
-  const { onOpenTask, onPeek, onDragBegin, selection, onToggleSelect, onToast, swimlanes } = callbacks
+export function GlassBoardView({ session, callbacks, phone = false }: { session: TasksSessionState; callbacks: BoardCallbacks; phone?: boolean }): React.ReactElement {
+  const { onOpenTask, onPeek, onDragBegin, selection, onToggleSelect, onToast } = callbacks
+  // A phone shows one lane at a time, so it has no swimlanes.
+  const swimlanes: Swimlanes = phone ? 'none' : callbacks.swimlanes
+  const [phoneLane, setPhoneLane] = useState<string | null>(null)
+  const [phoneDraft, setPhoneDraft] = useState('')
+  const [phoneAdding, setPhoneAdding] = useState(false)
+  const laneStripRef = useRef<HTMLDivElement>(null)
+  const activeLaneId = phone ? resolvePhoneLane(session.visibleColumns, phoneLane) : null
+  useEffect(() => {
+    if (!phone || !activeLaneId) return
+    const tab = Array.from(laneStripRef.current?.querySelectorAll<HTMLElement>('[data-lane-id]') ?? []).find(each => each.dataset.laneId === activeLaneId)
+    tab?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+  }, [phone, activeLaneId])
   const [dragId, setDragId] = useState<string | null>(null)
   const [over, setOver] = useState<{ status: string; before: string | null; lane?: string } | null>(null)
   const [refused, setRefused] = useState<string | null>(null)
@@ -153,6 +165,16 @@ export function GlassBoardView({ session, callbacks }: { session: TasksSessionSt
     try { await session.createTask(title, status); setDraft('') }
     catch (error) { onToast(error instanceof Error ? error.message : String(error)) }
   }
+  /** The phone's quick-add bar: the card goes straight into the lane on show, and the field stays ready for the next. */
+  async function phoneQuickAdd(status: TaskStatus): Promise<void> {
+    const title = phoneDraft.trim()
+    if (!title || phoneAdding) return
+    if (columnAtLimit(session.store, status)) { onToast(`${session.columns.find(column => column.id === status)?.label ?? status} is at its limit — finish a card there first.`); return }
+    setPhoneAdding(true)
+    try { await session.createTask(title, status); setPhoneDraft('') }
+    catch (error) { onToast(error instanceof Error ? error.message : String(error)) }
+    finally { setPhoneAdding(false) }
+  }
   function columnMenu(column: TaskColumn, item: string): void {
     if (item === 'rename') setEditing({ status: column.id, label: column.label })
     if (item === 'collapse') void session.patchColumn(column.id, { collapsed: !column.collapsed })
@@ -193,7 +215,7 @@ export function GlassBoardView({ session, callbacks }: { session: TasksSessionSt
             )}
             <small>{load}</small>
             {column.wipLimit ? <Wip $full={full} title="Work-in-progress limit">{load} / {column.wipLimit}{full ? ' · at limit' : ''}</Wip> : column.done ? <Wip title="Done cards leave the board after the archive window">{session.activeProject.archiveDoneAfterDays === 0 ? 'kept' : `archives ${session.activeProject.archiveDoneAfterDays ?? 14} d`}</Wip> : null}
-            <IconBtn type="button" aria-label={`Add a task to ${column.label}`} title="Add a task" disabled={column.collapsed} onClick={() => { setAdding(status); setDraft('') }}><Plus size={14} strokeWidth={2} /></IconBtn>
+            <IconBtn type="button" aria-label={`Add a task to ${column.label}`} title="Add a task" disabled={column.collapsed} onClick={() => { if (phone) { document.querySelector<HTMLInputElement>('[data-phone-quick-add] input')?.focus(); return } setAdding(status); setDraft('') }}><Plus size={14} strokeWidth={2} /></IconBtn>
             <IconBtn type="button" aria-label={`${column.label} column menu`} onClick={event => { setWipDraft(String(column.wipLimit ?? '')); setMenu(menu?.status === status ? null : { status, rect: event.currentTarget.getBoundingClientRect() }) }}><MoreHorizontal size={14} strokeWidth={2} /></IconBtn>
           </ColumnHead>
         ) : null}
@@ -238,7 +260,7 @@ export function GlassBoardView({ session, callbacks }: { session: TasksSessionSt
               })}
               <DropSlot aria-hidden="true" $active={dragId !== null && isOver && over?.before === null && tasks.length > 0} onDragOver={event => dragOverColumn(event, status, null, lane.id)} onDrop={event => { event.preventDefault(); event.stopPropagation(); void drop(status, null, lane) }} />
             </CardList>
-            {adding === status && lane.id === lanes[0].id ? (
+            {phone ? null : adding === status && lane.id === lanes[0].id ? (
               <QuickAdd onSubmit={event => { event.preventDefault(); void quickAdd(status) }}>
                 <input autoFocus aria-label={`New task in ${column.label}`} placeholder="Task title · Enter to add" value={draft} onChange={event => setDraft(event.target.value)} onBlur={() => { if (!draft.trim()) setAdding(null) }} onKeyDown={event => { if (event.key === 'Escape') { setAdding(null); setDraft('') } }} />
               </QuickAdd>
@@ -255,6 +277,66 @@ export function GlassBoardView({ session, callbacks }: { session: TasksSessionSt
 
   const columns = session.visibleColumns
   const menuColumn = menu ? session.columns.find(column => column.id === menu.status) : null
+  const columnMenuPopover = menu && menuColumn ? (
+    <Popover role="menu" aria-label={`${menuColumn.label} column`} style={{ left: Math.max(8, Math.min(menu.rect.left, window.innerWidth - 240)), top: menu.rect.bottom + 6, width: Math.min(230, window.innerWidth - 16) }} onMouseDown={event => event.stopPropagation()}>
+      <MenuHead>{menuColumn.label}</MenuHead>
+      <MenuItem type="button" onClick={() => columnMenu(menuColumn, 'rename')}>Rename</MenuItem>
+      <MenuItem type="button" onClick={() => columnMenu(menuColumn, 'selectAll')}>Select all cards here<kbd>A</kbd></MenuItem>
+      <MenuRule />
+      <form style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '4px 10px' }} onSubmit={event => { event.preventDefault(); void session.patchColumn(menuColumn.id, { wipLimit: Number(wipDraft) || 0 }); setMenu(null) }}>
+        <span style={{ fontSize: 13 }}>WIP limit</span>
+        <input aria-label="WIP limit" inputMode="numeric" placeholder="none" value={wipDraft} onChange={event => setWipDraft(event.target.value.replace(/\D/g, ''))} style={{ width: 56, height: 26, padding: '0 8px', borderRadius: 7, border: '1px solid var(--tasks-line)', background: 'var(--tasks-card)', font: 'inherit', fontSize: 12.5, color: 'inherit' }} />
+        <button type="submit" aria-label="Set WIP limit" style={{ height: 26, padding: '0 10px', borderRadius: 7, border: 0, background: 'var(--tasks-acc)', color: 'var(--pure-chrome-on-accent)', font: 'inherit', fontSize: 12, cursor: 'pointer' }}><Check size={12} strokeWidth={2.5} /></button>
+      </form>
+      <MenuRule />
+      <MenuItem type="button" onClick={() => columnMenu(menuColumn, 'left')} disabled={session.columns[0]?.id === menuColumn.id}>Move left</MenuItem>
+      <MenuItem type="button" onClick={() => columnMenu(menuColumn, 'right')} disabled={session.columns[session.columns.length - 1]?.id === menuColumn.id}>Move right</MenuItem>
+      <MenuItem type="button" onClick={() => columnMenu(menuColumn, 'collapse')}>{menuColumn.collapsed ? 'Expand' : 'Collapse'}</MenuItem>
+      <MenuItem type="button" onClick={() => columnMenu(menuColumn, 'done')}>{menuColumn.done ? 'Not a done column' : 'Counts as done'}</MenuItem>
+      {!menuColumn.done ? <MenuItem type="button" onClick={() => columnMenu(menuColumn, 'review')}>{isReviewColumn(menuColumn) ? 'Exclude from review queue' : 'Include in review queue'}</MenuItem> : null}
+      <MenuItem type="button" onClick={() => columnMenu(menuColumn, 'hide')}>Hide column</MenuItem>
+      {!(TASK_STATUSES as readonly string[]).includes(menuColumn.id) && session.columns.length > 1 ? <MenuItem type="button" $tone="danger" onClick={() => columnMenu(menuColumn, 'delete')}>Delete column…</MenuItem> : null}
+    </Popover>
+  ) : null
+
+  if (phone) {
+    const tabs = phoneLaneTabs(columns, session.visibleTasks)
+    const active = columns.find(column => column.id === activeLaneId) ?? null
+    const full = active ? columnAtLimit(session.store, active.id) : false
+    return (
+      <>
+        <LaneStrip ref={laneStripRef} role="tablist" aria-label="Lanes" data-phone-lanes="">
+          {tabs.map(tab => (
+            <LaneTab key={tab.id} type="button" role="tab" id={`phone-lane-tab-${tab.id}`} data-lane-id={tab.id} aria-selected={tab.id === activeLaneId} aria-controls="phone-lane" $on={tab.id === activeLaneId} onClick={() => { setPhoneLane(tab.id); setMenu(null) }}>
+              {tab.label}
+              <LaneCount $on={tab.id === activeLaneId} aria-label={`${tab.count} task${tab.count === 1 ? '' : 's'}`}>{tab.count}</LaneCount>
+            </LaneTab>
+          ))}
+        </LaneStrip>
+        {active ? (
+          <>
+            <MobileQuickAdd data-phone-quick-add="" onSubmit={event => { event.preventDefault(); void phoneQuickAdd(active.id) }}>
+              <input aria-label={`New task in ${active.label}`} placeholder={full ? `${active.label} is at its limit` : `Add a task to ${active.label}`} enterKeyHint="enter" autoComplete="off" value={phoneDraft} onChange={event => setPhoneDraft(event.target.value)} />
+              <button type="submit" aria-label={`Add task to ${active.label}`} disabled={!phoneDraft.trim() || phoneAdding || full}><Plus size={18} strokeWidth={2.25} aria-hidden="true" />Add</button>
+            </MobileQuickAdd>
+            <PhoneLane id="phone-lane" role="tabpanel" aria-labelledby={`phone-lane-tab-${active.id}`} onMouseDown={() => { if (menu) setMenu(null) }}>
+              {/* swimlanes are off on a phone, so lanes[0] is the whole column */}
+              {renderColumn(active, lanes[0], true)}
+            </PhoneLane>
+          </>
+        ) : (
+          <AddRow type="button" style={{ height: 44 }} onClick={() => void session.createColumn('To do')}><Plus size={14} aria-hidden="true" />Add a column</AddRow>
+        )}
+        {session.hiddenColumns.length ? (
+          <LaneStrip aria-label="Hidden columns">
+            {session.hiddenColumns.map(column => <AddRow key={column.id} type="button" style={{ flexShrink: 0 }} onClick={() => void session.patchColumn(column.id, { hidden: false })}>Show {column.label}</AddRow>)}
+          </LaneStrip>
+        ) : null}
+        {columnMenuPopover}
+      </>
+    )
+  }
+
   return (
     <>
       <BoardGrid onMouseDown={() => { if (menu) setMenu(null) }}>
@@ -302,27 +384,7 @@ export function GlassBoardView({ session, callbacks }: { session: TasksSessionSt
           </div>
         )}
       </BoardGrid>
-      {menu && menuColumn ? (
-        <Popover role="menu" aria-label={`${menuColumn.label} column`} style={{ left: Math.min(menu.rect.left, window.innerWidth - 240), top: menu.rect.bottom + 6, width: 230 }} onMouseDown={event => event.stopPropagation()}>
-          <MenuHead>{menuColumn.label}</MenuHead>
-          <MenuItem type="button" onClick={() => columnMenu(menuColumn, 'rename')}>Rename</MenuItem>
-          <MenuItem type="button" onClick={() => columnMenu(menuColumn, 'selectAll')}>Select all cards here<kbd>A</kbd></MenuItem>
-          <MenuRule />
-          <form style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '4px 10px' }} onSubmit={event => { event.preventDefault(); void session.patchColumn(menuColumn.id, { wipLimit: Number(wipDraft) || 0 }); setMenu(null) }}>
-            <span style={{ fontSize: 13 }}>WIP limit</span>
-            <input aria-label="WIP limit" inputMode="numeric" placeholder="none" value={wipDraft} onChange={event => setWipDraft(event.target.value.replace(/\D/g, ''))} style={{ width: 56, height: 26, padding: '0 8px', borderRadius: 7, border: '1px solid var(--tasks-line)', background: 'var(--tasks-card)', font: 'inherit', fontSize: 12.5, color: 'inherit' }} />
-            <button type="submit" style={{ height: 26, padding: '0 10px', borderRadius: 7, border: 0, background: 'var(--tasks-acc)', color: 'var(--pure-chrome-on-accent)', font: 'inherit', fontSize: 12, cursor: 'pointer' }}><Check size={12} strokeWidth={2.5} /></button>
-          </form>
-          <MenuRule />
-          <MenuItem type="button" onClick={() => columnMenu(menuColumn, 'left')} disabled={session.columns[0]?.id === menuColumn.id}>Move left</MenuItem>
-          <MenuItem type="button" onClick={() => columnMenu(menuColumn, 'right')} disabled={session.columns[session.columns.length - 1]?.id === menuColumn.id}>Move right</MenuItem>
-          <MenuItem type="button" onClick={() => columnMenu(menuColumn, 'collapse')}>{menuColumn.collapsed ? 'Expand' : 'Collapse'}</MenuItem>
-          <MenuItem type="button" onClick={() => columnMenu(menuColumn, 'done')}>{menuColumn.done ? 'Not a done column' : 'Counts as done'}</MenuItem>
-          {!menuColumn.done ? <MenuItem type="button" onClick={() => columnMenu(menuColumn, 'review')}>{isReviewColumn(menuColumn) ? 'Exclude from review queue' : 'Include in review queue'}</MenuItem> : null}
-          <MenuItem type="button" onClick={() => columnMenu(menuColumn, 'hide')}>Hide column</MenuItem>
-          {!(TASK_STATUSES as readonly string[]).includes(menuColumn.id) && session.columns.length > 1 ? <MenuItem type="button" $tone="danger" onClick={() => columnMenu(menuColumn, 'delete')}>Delete column…</MenuItem> : null}
-        </Popover>
-      ) : null}
+      {columnMenuPopover}
     </>
   )
 }

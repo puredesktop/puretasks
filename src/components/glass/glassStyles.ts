@@ -5,6 +5,25 @@ import { primaryLook, quiet, quietLabel, statusLabel } from '../../ui/styles'
 export const touchMedia = '@media (max-width: 768px), (pointer: coarse)'
 /** A phone-width window: rows wrap into balanced lines and nothing runs off the right edge. */
 export const narrowMedia = '@media (max-width: 768px)'
+/** A phone (640px and under): one compact bar, one column at a time. `[data-phone]` carries the same for ?embed=mobile. */
+export const phoneMedia = '@media (max-width: 640px)'
+
+/** What a phone gets on every control, whether by width or by ?embed=mobile: 44px to the finger, 16px type in fields. */
+const phoneShell = css`
+  overflow-x: clip;
+  button,
+  select,
+  [role='tab'],
+  [role='menuitem'] { min-height: 44px; }
+  button { min-width: 44px; }
+  input:not([type='checkbox']):not([type='radio']),
+  select,
+  textarea { font-size: 16px; }
+  input[type='checkbox'],
+  input[type='radio'] { width: 20px; height: 20px; }
+  /* A checkbox's own label is the target: 44px square around the box. */
+  label:has(> input[type='checkbox']) { min-width: 44px; min-height: 44px; box-sizing: border-box; }
+`
 
 /**
  * The glass look: frosted panels on the desk, near-solid cards so text stays
@@ -59,6 +78,164 @@ export const GlassShell = styled.div`
     --tasks-blur: none;
     background: var(--platform-colors-bg);
   }
+
+  ${phoneMedia} { ${phoneShell} }
+  &[data-phone] { ${phoneShell} }
+`
+
+/**
+ * The phone's one bar (48px): sidebar, the board (or search in its place), the view, search, add. It replaces the frame's
+ * header and the desktop top bar, so a phone host such as PureMobile never stacks bar on bar.
+ */
+export const MobileBar = styled.header`
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  height: 48px;
+  max-height: 48px;
+  min-width: 0;
+  padding: 0 2px;
+  border-bottom: 1px solid var(--tasks-edge);
+  background: var(--tasks-panel);
+  color: var(--tasks-ink);
+  overflow: hidden;
+
+  .board {
+    flex: 1 1 auto;
+    min-width: 0;
+    justify-content: flex-start;
+    gap: 4px;
+    padding: 0 8px;
+    border: 0;
+    box-shadow: none;
+    background: transparent;
+    font-size: 15px;
+    font-weight: 600;
+    span.name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  }
+  select {
+    flex: 0 0 auto;
+    max-width: 104px;
+    height: 44px;
+    padding: 0 6px;
+    border: 1px solid var(--tasks-line);
+    border-radius: var(--pure-chrome-radius, 3px);
+    background: var(--tasks-panel-strong);
+    color: var(--tasks-ink);
+    font: 500 16px var(--platform-typography-font-family);
+  }
+  label.search {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    height: 40px;
+    padding: 0 8px;
+    border: 1px solid var(--tasks-acc);
+    border-radius: var(--pure-chrome-radius, 3px);
+    background: var(--tasks-panel-strong);
+    color: var(--tasks-muted);
+    input { flex: 1 1 auto; min-width: 0; border: 0; outline: none; background: transparent; color: var(--tasks-ink); font: 16px var(--platform-typography-font-family); }
+  }
+  > button { flex-shrink: 0; }
+`
+
+/** The lanes as one strip of pills, scrolling sideways inside itself; the active one never changes weight, so nothing jumps. */
+export const LaneStrip = styled.div`
+  display: flex;
+  flex-shrink: 0;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  padding: 2px 0;
+  &::-webkit-scrollbar { display: none; }
+`
+
+export const LaneTab = styled.button<{ $on?: boolean }>`
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 14px;
+  border: 1px solid ${({ $on }) => ($on ? 'var(--p-text)' : 'var(--n-line)')};
+  border-radius: 999px;
+  background: ${({ $on }) => ($on ? 'var(--p-chosen)' : 'var(--n-sheet)')};
+  box-shadow: ${({ $on }) => ($on ? 'var(--p-chosen-edge)' : 'none')};
+  color: ${({ $on }) => ($on ? 'var(--n-ink)' : 'var(--n-soft)')};
+  /* One weight on and off: the selected look is colour and edge, never bolder type. */
+  font: 600 14px var(--platform-typography-font-family);
+  white-space: nowrap;
+  cursor: pointer;
+  &:focus-visible { outline: 2px solid var(--p-text); outline-offset: 2px; }
+`
+
+export const LaneCount = styled.span<{ $on?: boolean }>`
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  box-sizing: border-box;
+  border-radius: 999px;
+  background: ${({ $on }) => ($on ? 'var(--p-text)' : 'var(--n-hover)')};
+  color: ${({ $on }) => ($on ? 'var(--p-on-text)' : 'var(--n-soft)')};
+  font: 600 12px var(--platform-typography-font-family);
+  font-variant-numeric: tabular-nums;
+`
+
+/** Always there above the open lane: type, Enter or Add, and the card lands in that lane. */
+export const MobileQuickAdd = styled.form`
+  display: flex;
+  flex-shrink: 0;
+  gap: 6px;
+  min-width: 0;
+  input {
+    flex: 1 1 auto;
+    min-width: 0;
+    box-sizing: border-box;
+    height: 44px;
+    padding: 0 12px;
+    border: 1px solid var(--tasks-line);
+    border-radius: var(--pure-chrome-radius, 3px);
+    background: var(--tasks-card);
+    color: var(--tasks-ink);
+    font: 16px var(--platform-typography-font-family);
+    outline: none;
+  }
+  input:focus { border-color: var(--tasks-acc); }
+  button {
+    ${quiet}
+    ${primaryLook}
+    flex: 0 0 auto;
+    height: 44px;
+    min-width: 44px;
+    padding: 0 14px;
+    font-size: 15px;
+  }
+`
+
+/** One lane, full width, scrolling down its own cards. */
+export const PhoneLane = styled.div`
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 0 12px;
+  > section { width: 100%; flex-shrink: 1; min-height: 0; }
 `
 
 export const TopBar = styled.div`
@@ -215,6 +392,8 @@ export const Main = styled.main`
   min-height: 0;
   /* Breathing room after the rail's hairline. */
   padding: 12px 14px 0 16px;
+  ${phoneMedia} { gap: 8px; padding: 8px 10px 0; }
+  [data-phone] & { gap: 8px; padding: 8px 10px 0; }
 `
 
 export const Kicker = styled.span`
@@ -236,6 +415,20 @@ export const Meta = styled.span`
   color: var(--tasks-muted);
 `
 
+const phoneFilterStrip = css`
+  display: flex;
+  flex: 1 0 100%;
+  flex-wrap: nowrap;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  &::-webkit-scrollbar { display: none; }
+  > button { flex: 0 0 auto; max-width: none; overflow: visible; }
+`
+
 /**
  * The filter chips. On a desktop they sit in the row as if this box were not there; on a phone they get a block of their own,
  * three to a line, each line filled edge to edge, so every chip is whole and none is cut off at the right.
@@ -250,6 +443,9 @@ export const FilterPills = styled.div`
     min-width: 0;
     > button { flex: 1 1 calc((100% - 12px) / 3); max-width: 100%; overflow: hidden; }
   }
+  /* A phone: one strip that scrolls sideways inside itself, every chip whole, the page never wider than the screen. */
+  ${phoneMedia} { ${phoneFilterStrip} }
+  [data-phone] & { ${phoneFilterStrip} }
 `
 
 export const FilterRow = styled.div`

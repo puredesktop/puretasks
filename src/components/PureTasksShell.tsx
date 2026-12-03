@@ -18,6 +18,7 @@ import { TaskCardOverlay } from './glass/TaskCardOverlay'
 import { TaskPeek } from './glass/TaskPeek'
 import { TasksRail } from './glass/TasksRail'
 import { TasksTopBar } from './glass/TasksTopBar'
+import { MobileTopBar } from './glass/MobileTopBar'
 import { MiniBar, type MiniPlace } from './glass/MiniBar'
 import { QuickCapture } from './glass/QuickCapture'
 import { boardAgentRefs } from '../agentRefs'
@@ -44,9 +45,12 @@ interface PureTasksShellProps {
   initialOpenTaskId?: string | null
   /** Held in a page: the mini app's bar over the board, the rest hidden and still mounted. */
   compact?: boolean
+  /** A phone (?embed=mobile or 640px and under): one compact bar, the board one lane at a time with a quick-add bar. */
+  phone?: boolean
 }
 
-export function PureTasksShell({ session, board, boards, boardsLoading, boardsError, onRetryBoards, settings, onSettingsChange, onOpenBoard, onNewBoard, initialOpenTaskId, compact = false }: PureTasksShellProps): React.ReactElement {
+export function PureTasksShell({ session, board, boards, boardsLoading, boardsError, onRetryBoards, settings, onSettingsChange, onOpenBoard, onNewBoard, initialOpenTaskId, compact = false, phone: phoneProp = false }: PureTasksShellProps): React.ReactElement {
+  const phone = phoneProp && !compact
   const [wholePlace, setPlaceState] = useState<TasksPlace>(settings.place ?? 'board')
   // held in a page: the board, or today's work, whatever the full app was last left on (which it still comes back to)
   const [miniPlace, setMiniPlace] = useState<MiniPlace>('board')
@@ -153,6 +157,7 @@ export function PureTasksShell({ session, board, boards, boardsLoading, boardsEr
   function newTask(): void {
     // held in a page, the line to add a card is always there
     if (compact) document.querySelector<HTMLInputElement>('[aria-label^="Add a card to"]')?.focus()
+    else if (phone && place === 'board' && viewMode === 'board') document.querySelector<HTMLInputElement>('[data-phone-quick-add] input')?.focus()
     else setCapturing(true)
   }
 
@@ -178,10 +183,12 @@ export function PureTasksShell({ session, board, boards, boardsLoading, boardsEr
   const openRef = openTask_ && board.path ? `${board.path.replace(/\/+$/, '')}#${openTask_.id}` : null
 
   return (
-    <GlassShell data-place={place} data-appearance={appearance} {...compactPart(compact, 'shell')}>
+    <GlassShell data-place={place} data-appearance={appearance} {...compactPart(compact, 'shell')} {...(phone ? { 'data-phone': '' } : undefined)}>
       {compact ? <MiniBar session={session} boardName={board.title} place={miniPlace} onPlace={setMiniPlace} todayCount={counts.myDay} /> : null}
       <div style={{ display: 'contents' }} {...compactPart(compact, 'hide')}>
-      <TasksTopBar session={session} place={place} railOpen={railOpen} onToggleRail={toggleRail} boardName={board.title} onOpenSwitcher={board.openSwitcher} onNewTask={() => void newTask()} searchRef={searchRef} />
+      {phone
+        ? <MobileTopBar session={session} place={place} railOpen={railOpen} onToggleRail={toggleRail} boardName={board.title} onOpenSwitcher={board.openSwitcher} onNewTask={() => void newTask()} searchRef={searchRef} />
+        : <TasksTopBar session={session} place={place} railOpen={railOpen} onToggleRail={toggleRail} boardName={board.title} onOpenSwitcher={board.openSwitcher} onNewTask={() => void newTask()} searchRef={searchRef} />}
       {capturing ? <QuickCapture key={session.activeProject.id} session={session} boardName={board.title} onClose={() => setCapturing(false)} onCreated={id => { setCapturing(false); openTask(id) }} /> : null}
       </div>
       <Body onMouseDown={() => { if (peek) setPeek(null) }}>
@@ -189,8 +196,8 @@ export function PureTasksShell({ session, board, boards, boardsLoading, boardsEr
         <Main {...compactPart(compact, 'main')} {...(place === 'board' ? boardAgentRefs({ path: board.path, projectId: session.activeProject.id, name: board.title, open: true }) : {})}>
           {place === 'board' ? (
             <>
-              <div style={{ display: 'contents' }} {...compactPart(compact, 'hide')}><FilterBar session={session} groupBy={groupBy} swimlanes={swimlanes} onGroupBy={setGroupBy} onSwimlanes={setSwimlanes} selection={selection} onClearSelection={() => setSelection(new Set())} onToast={onToast} summary={summary} /></div>
-              {viewMode === 'board' ? <GlassBoardView session={session} callbacks={{ onOpenTask: openTask, onPeek: (taskId, rect) => setPeek({ taskId, rect }), onDragBegin: () => setPeek(null), selection, onToggleSelect: toggleSelect, onToast, swimlanes }} /> : null}
+              <div style={{ display: 'contents' }} {...compactPart(compact, 'hide')}><FilterBar session={session} groupBy={groupBy} swimlanes={swimlanes} onGroupBy={setGroupBy} onSwimlanes={setSwimlanes} selection={selection} onClearSelection={() => setSelection(new Set())} onToast={onToast} summary={summary} phone={phone} /></div>
+              {viewMode === 'board' ? <GlassBoardView session={session} phone={phone} callbacks={{ onOpenTask: openTask, onPeek: (taskId, rect) => setPeek({ taskId, rect }), onDragBegin: () => setPeek(null), selection, onToggleSelect: toggleSelect, onToast, swimlanes }} /> : null}
               {viewMode === 'list' ? <GlassListView session={session} groupBy={groupBy} onOpenTask={openTask} /> : null}
               {viewMode === 'calendar' ? <GlassCalendarView session={session} onOpenTask={openTask} /> : null}
               {viewMode === 'timeline' ? <GlassTimelineView session={session} onOpenTask={openTask} /> : null}
