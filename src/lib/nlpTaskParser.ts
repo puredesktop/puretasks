@@ -375,17 +375,28 @@ export function parseNlpTask(rawInput: string, now: Date = new Date()): ParsedNl
     }
   }
 
-  // 6d. "next <weekday>" or "(by|on|due)? <weekday>"
+  // 6d. "next/this/by/on/due <weekday|abbr>" OR standalone full weekday name ("Friday", "Monday")
+  // Bare 3-letter abbreviations like "Sun" in "Fix Sun glare" require a modifier/preposition to avoid false positives.
   if (!dueDate) {
-    const weekdayNames = 'monday|mon|tuesday|tues|tue|wednesday|weds|wed|thursday|thurs|thur|thu|friday|fri|saturday|sat|sunday|sun'
-    const weekdayRe = new RegExp(`\\b(?:(?:by|on|due)\\s+)?(?:(next|this)\\s+)?(${weekdayNames})\\b`, 'gi')
-    for (const m of raw.matchAll(weekdayRe)) {
-      const modifier = m[1]?.toLowerCase()
-      const dayKey = m[2].toLowerCase()
+    const allWeekdays = 'monday|mon|tuesday|tues|tue|wednesday|weds|wed|thursday|thurs|thur|thu|friday|fri|saturday|sat|sunday|sun'
+    const fullWeekdays = 'monday|tuesday|wednesday|thursday|friday|saturday|sunday'
+    const qualifiedWeekdayRe = new RegExp(`\\b(?:(?:by|on|due)\\s+(?:(next|this)\\s+)?|(next|this)\\s+)(${allWeekdays})\\b`, 'gi')
+    for (const m of raw.matchAll(qualifiedWeekdayRe)) {
+      const modifier = (m[1] ?? m[2])?.toLowerCase()
+      const dayKey = m[3].toLowerCase()
       const targetDay = WEEKDAYS[dayKey]
       if (targetDay === undefined) continue
       const resolved = resolveWeekday(now, targetDay, modifier === 'next')
       if (tryClaimDate(m.index ?? 0, (m.index ?? 0) + m[0].length, formatIsoDate(resolved))) break
+    }
+    if (!dueDate) {
+      const bareFullWeekdayRe = new RegExp(`\\b(${fullWeekdays})\\b`, 'gi')
+      for (const m of raw.matchAll(bareFullWeekdayRe)) {
+        const targetDay = WEEKDAYS[m[1].toLowerCase()]
+        if (targetDay === undefined) continue
+        const resolved = resolveWeekday(now, targetDay, false)
+        if (tryClaimDate(m.index ?? 0, (m.index ?? 0) + m[0].length, formatIsoDate(resolved))) break
+      }
     }
   }
 

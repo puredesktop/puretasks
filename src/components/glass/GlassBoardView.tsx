@@ -2,7 +2,6 @@ import { Fragment, useEffect, useRef, useState } from 'react'
 import { Check, MoreHorizontal, Plus } from 'lucide-react'
 import type { TasksSessionState } from '../../hooks/useTasksSession'
 import { checklistProgress, columnAtLimit, columnLoad, isReviewColumn, TASK_STATUSES } from '../../lib/taskModel'
-import { hasNlpMetadata, parseNlpTask, parsedTaskToUpdatePatch } from '../../lib/nlpTaskParser'
 import { phoneLaneTabs, resolvePhoneLane } from '../../lib/phoneLanes'
 import type { SuiteTask, TaskColumn, TaskStatus } from '../../types'
 import { columnAgentRefs, taskAgentRefs } from '../../agentRefs'
@@ -188,15 +187,7 @@ export function GlassBoardView({ session, callbacks, phone = false }: { session:
     if (!title || phoneAdding) return
     if (columnAtLimit(session.store, status)) { onToast(`${session.columns.find(column => column.id === status)?.label ?? status} is at its limit — finish a card there first.`); return }
     setPhoneAdding(true)
-    try {
-      const parsed = parseNlpTask(title)
-      const useNlp = hasNlpMetadata(parsed)
-      const createdId = await session.createTask(useNlp ? parsed.title : title, status)
-      if (createdId && useNlp) {
-        await session.updateTask(createdId, parsedTaskToUpdatePatch(parsed))
-      }
-      setPhoneDraft('')
-    }
+    try { await session.createTask(title, status); setPhoneDraft('') }
     catch (error) { onToast(error instanceof Error ? error.message : String(error)) }
     finally { setPhoneAdding(false) }
   }

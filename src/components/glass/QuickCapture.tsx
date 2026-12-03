@@ -1,8 +1,9 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Inbox, Mic, MicOff, Sparkles, Square, X } from 'lucide-react'
 import { styled } from 'styled-components'
 import type { TasksSessionState } from '../../hooks/useTasksSession'
 import type { IntakeQueueApi } from '../../hooks/useIntakeQueue'
+import { columnLoad } from '../../lib/taskModel'
 import {
   formatEstimateMinutes,
   hasNlpMetadata,
@@ -233,6 +234,20 @@ export function QuickCapture({
   const [transcribing, setTranscribing] = useState(false)
   const [rambleStatus, setRambleStatus] = useState<string | null>(null)
   const recorderRef = useRef<RambleRecorderHandle | null>(null)
+  const mountedRef = useRef(true)
+  const cancelRequestedRef = useRef(false)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      cancelRequestedRef.current = true
+      if (recorderRef.current) {
+        recorderRef.current.cancel()
+        recorderRef.current = null
+      }
+    }
+  }, [])
 
   const column =
     session.columns.find(col => col.id === 'inbox') ??
@@ -242,6 +257,23 @@ export function QuickCapture({
   const parsedHasMeta = useMemo(() => hasNlpMetadata(parsed), [parsed])
   const rambleCandidates = useMemo(() => splitRambleTranscript(transcript), [transcript])
   const endpointSafe = useMemo(() => isLoopbackEndpoint(endpoint), [endpoint])
+
+  async function applyParsedMetadataPreservingRules(taskId: string, parsedTask: typeof parsed) {
+    const patch = parsedTaskToUpdatePatch(parsedTask)
+    const created = session.readStore().tasks.find(t => t.id === taskId)
+    if (created && patch.labels?.length) {
+      const seen = new Set(created.labels.map(l => l.toLowerCase()))
+      const merged = [...created.labels]
+      for (const label of patch.labels) {
+        if (!seen.has(label.toLowerCase())) {
+          seen.add(label.toLowerCase())
+          merged.push(label)
+        }
+      }
+      patch.labels = merged
+    }
+    await session.updateTask(taskId, patch)
+  }
 
   async function submitNlp() {
     if (!title.trim() || !column || pending.current) return
@@ -253,7 +285,7 @@ export function QuickCapture({
       const id = await session.createTask(targetTitle, column.id)
       if (id && session.readStore().tasks.some(task => task.id === id)) {
         if (parsedHasMeta) {
-          await session.updateTask(id, parsedTaskToUpdatePatch(parsed))
+          await applyParsedMetadataPreservingRules(id, parsed)
         }
         onCreated(id)
       }
@@ -284,6 +316,7 @@ export function QuickCapture({
         const audio = await recorderRef.current.stop()
         recorderRef.current = null
         const result = await transcribeRambleAudio(audio, { endpoint })
+        if (!mountedRef.current) return
         if (result.text) {
           setTranscript(prev => (prev.trim() ? `${prev.trim()}\n${result.text}` : result.text))
           setRambleStatus(`Transcribed locally via ${endpoint} (${result.durationMs}ms)`)
@@ -291,9 +324,9 @@ export function QuickCapture({
           setRambleStatus('No speech detected in recording. Paste or edit text below.')
         }
       } catch (failure) {
-        setError(failure instanceof Error ? failure.message : String(failure))
+        if (mountedRef.current) setError(failure instanceof Error ? failure.message : String(failure))
       } finally {
-        setTranscribing(false)
+        if (mountedRef.current) setTranscribing(false)
       }
       return
     }
@@ -303,13 +336,18 @@ export function QuickCapture({
       return
     }
 
+    cancelRequestedRef.current = false
     try {
       const handle = await startRambleRecording()
+      if (!mountedRef.current || cancelRequestedRef.current) {
+        handle.cancel()
+        return
+      }
       recorderRef.current = handle
       setRecording(true)
       setRambleStatus('Listening locally… click Stop & Transcribe when done.')
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : String(failure))
+      if (mountedRef.current) setError(failure instanceof Error ? failure.message : String(failure))
     }
   }
 
@@ -324,24 +362,46 @@ export function QuickCapture({
 
   async function addRambleToBoard() {
     if (!column || !rambleCandidates.length || pending.current) return
+    // Check WIP capacity upfront so batch creation never partially writes and retries duplicates.
+    if (column.wipLimit) {
+      const remaining = Math.max(0, column.wipLimit - columnLoad(session.readStore(), column.id))
+      if (rambleCandidates.length > remaining) {
+        setError(
+          `${column.label} has room for ${remaining} more card${remaining === 1 ? '' : 's'} (WIP limit ${column.wipLimit}), but this ramble has ${rambleCandidates.length} tasks. Send them to Intake Queue instead.`,
+        )
+        return
+      }
+    }
     pending.current = true
     setBusy(true)
     setError(null)
     try {
       let lastId: string | null = null
-      for (const candidate of rambleCandidates) {
-        const id = await session.createTask(candidate.parsed.title, column.id)
-        if (id && session.readStore().tasks.some(task => task.id === id)) {
-          if (hasNlpMetadata(candidate.parsed)) {
-            await session.updateTask(id, parsedTaskToUpdatePatch(candidate.parsed))
+      const remainingLines: string[] = []
+      let hitError: Error | null = null
+      for (let i = 0; i < rambleCandidates.length; i += 1) {
+        const candidate = rambleCandidates[i]
+        try {
+          const id = await session.createTask(candidate.parsed.title, column.id)
+          if (id && session.readStore().tasks.some(task => task.id === id)) {
+            if (hasNlpMetadata(candidate.parsed)) {
+              await applyParsedMetadataPreservingRules(id, candidate.parsed)
+            }
+            lastId = id
           }
-          lastId = id
+        } catch (failure) {
+          hitError = failure instanceof Error ? failure : new Error(String(failure))
+          remainingLines.push(...rambleCandidates.slice(i).map(c => c.rawSegment))
+          break
         }
       }
-      setTranscript('')
-      if (lastId) onCreated(lastId)
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : String(failure))
+      if (hitError) {
+        setTranscript(remainingLines.join('\n'))
+        setError(hitError.message)
+      } else {
+        setTranscript('')
+        if (lastId) onCreated(lastId)
+      }
     } finally {
       pending.current = false
       setBusy(false)
@@ -349,6 +409,7 @@ export function QuickCapture({
   }
 
   const handleClose = () => {
+    cancelRequestedRef.current = true
     if (recorderRef.current) {
       recorderRef.current.cancel()
       recorderRef.current = null

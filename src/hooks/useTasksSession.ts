@@ -594,6 +594,11 @@ export function useTasksSession({
           next = res.nextStore
           snapshots.push(...res.snapshots)
         }
+        if (patch.dueAt !== undefined && patch.dueAt !== prior.dueAt) {
+          const res = applyEnabledRulesForEvent(next, { type: 'card_overdue', taskId })
+          next = res.nextStore
+          snapshots.push(...res.snapshots)
+        }
         if (snapshots.length) pushRuleSnapshots(snapshots)
         return next
       })
@@ -719,11 +724,31 @@ export function useTasksSession({
     [applyStoreUpdate],
   )
 
-  // Once a board is open, done cards past the archive window leave it.
+  // Once a board is open, done cards past the archive window leave it,
+  // and any enabled overdue rules run automatically against overdue open cards.
   useEffect(() => {
-    const timer = setTimeout(() => { void archiveDone() }, 1500)
+    const timer = setTimeout(() => {
+      void archiveDone()
+      const current = storeRef.current
+      const overdueRules = (current.rules ?? []).filter(r => r.enabled && r.trigger.type === 'card_overdue')
+      if (overdueRules.length > 0) {
+        void applyStoreUpdate(live => {
+          let next = live
+          const snapshots: RuleUndoSnapshot[] = []
+          for (const rule of (live.rules ?? []).filter(r => r.enabled && r.trigger.type === 'card_overdue')) {
+            const applied = applyBoardRule(next, rule)
+            if (applied.snapshot) {
+              next = applied.nextStore
+              snapshots.push(applied.snapshot)
+            }
+          }
+          if (snapshots.length) pushRuleSnapshots(snapshots)
+          return next
+        })
+      }
+    }, 1500)
     return () => clearTimeout(timer)
-  }, [archiveDone, activeProject.id])
+  }, [archiveDone, activeProject.id, applyStoreUpdate, pushRuleSnapshots])
 
   const createMissionForTask = useCallback(
     async (taskId: string, kind: MissionKind) => {

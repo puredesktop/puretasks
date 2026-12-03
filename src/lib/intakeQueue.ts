@@ -44,6 +44,7 @@ export interface IntakeUndoEntry {
   action: 'approve' | 'schedule' | 'dismiss'
   previousProposal: IntakeProposal
   createdTaskId?: string
+  targetBoardPath?: string | null
   at: string
 }
 
@@ -345,17 +346,25 @@ export function enqueueFromRambleTranscript(
   }
 }
 
+function proposalFingerprint(p: Pick<IntakeProposal, 'source' | 'title' | 'citation'>): string {
+  return `${p.source}|${p.title.trim().toLowerCase()}|${(p.citation?.label ?? '').trim().toLowerCase()}`
+}
+
 export function ingestCrossAppPayloads(
   state: IntakeQueueState,
   payloads: readonly CrossAppProposalInput[],
   now: Date = new Date(),
 ): { next: IntakeQueueState; added: IntakeProposal[] } {
   const existingIds = new Set(state.proposals.map(p => p.id))
+  const existingFingerprints = new Set(state.proposals.map(proposalFingerprint))
   const added: IntakeProposal[] = []
   for (const raw of payloads) {
     const normalized = normalizeCrossAppProposal(raw, now)
-    if (!normalized || existingIds.has(normalized.id)) continue
+    if (!normalized) continue
+    const fp = proposalFingerprint(normalized)
+    if (existingIds.has(normalized.id) || (!raw.id && existingFingerprints.has(fp))) continue
     existingIds.add(normalized.id)
+    existingFingerprints.add(fp)
     added.push(normalized)
   }
   if (!added.length) return { next: state, added: [] }
@@ -373,6 +382,7 @@ export function resolveProposalApprove(
   proposalId: string,
   createdTaskId: string,
   now: string = new Date().toISOString(),
+  targetBoardPath?: string | null,
 ): IntakeQueueState {
   const target = state.proposals.find(p => p.id === proposalId)
   if (!target || target.status !== 'pending') return state
@@ -382,6 +392,7 @@ export function resolveProposalApprove(
     action: 'approve',
     previousProposal: { ...target, labels: [...target.labels] },
     createdTaskId,
+    ...(targetBoardPath !== undefined ? { targetBoardPath } : {}),
     at: now,
   }
   return {
@@ -400,6 +411,7 @@ export function resolveProposalSchedule(
   slot: { dueDate: string; dueTime?: string; targetColumnId?: TaskStatus },
   createdTaskId: string,
   now: string = new Date().toISOString(),
+  targetBoardPath?: string | null,
 ): IntakeQueueState {
   const target = state.proposals.find(p => p.id === proposalId)
   if (!target || target.status !== 'pending') return state
@@ -409,6 +421,7 @@ export function resolveProposalSchedule(
     action: 'schedule',
     previousProposal: { ...target, labels: [...target.labels] },
     createdTaskId,
+    ...(targetBoardPath !== undefined ? { targetBoardPath } : {}),
     at: now,
   }
   return {
@@ -538,8 +551,14 @@ export function proposalToTaskPatch(
   estimateHours?: number
   repeat?: TaskRepeat
 } {
-  const dueDate = overrideSlot?.dueDate ?? proposal.dueDate
-  const dueTime = overrideSlot?.dueTime ?? proposal.dueTime
+  const dueDate =
+    overrideSlot && Object.prototype.hasOwnProperty.call(overrideSlot, 'dueDate')
+      ? overrideSlot.dueDate
+      : proposal.dueDate
+  const dueTime =
+    overrideSlot && Object.prototype.hasOwnProperty.call(overrideSlot, 'dueTime')
+      ? overrideSlot.dueTime
+      : proposal.dueTime
   const dueAt = dueDate ? (dueTime ? `${dueDate}T${dueTime}` : dueDate) : undefined
   const remindAt = dueDate && dueTime ? `${dueDate}T${dueTime}:00` : undefined
   const estimateHours =

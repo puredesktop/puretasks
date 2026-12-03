@@ -102,6 +102,20 @@ describe('boardRules plain-English parser', () => {
 
     const noSplit = parsePlainEnglishRule('Just do something', DEFAULT_TASK_COLUMNS)
     expect(noSplit.ok).toBe(false)
+
+    // Rejects negated actions instead of reversing intent
+    const negated = parsePlainEnglishRule(
+      'When a card is overdue, do not mark done',
+      DEFAULT_TASK_COLUMNS,
+    )
+    expect(negated.ok).toBe(false)
+
+    // Rejects silently dropped column qualifiers on card_created
+    const scopedCreate = parsePlainEnglishRule(
+      'When a card is created in Inbox, add tag #qa',
+      DEFAULT_TASK_COLUMNS,
+    )
+    expect(scopedCreate.ok).toBe(false)
   })
 
   it('formats structured rules back into clean plain English', () => {
@@ -274,5 +288,74 @@ describe('boardRules evaluation, dry-run, unlimited local apply & reversible und
 
     const merged = mergeBoard(base, withRule, base)
     expect(merged.rules).toHaveLength(1)
+  })
+
+  it('preserves later unrelated user edits on undo, enforces WIP limits, and spawns repeating cards on mark_done', () => {
+    const store = starterBoardStore('Safety Board', NOW.toISOString())
+    const pid = store.projects[0].id
+    store.columns = DEFAULT_TASK_COLUMNS.map(c => (c.id === 'doing' ? { ...c, wipLimit: 1 } : c))
+    const fullDoing = createTask(pid, 'Existing Doing card', 'doing', NOW.toISOString())
+    const inboxCard = updateTaskDetails(
+      createTask(pid, 'Weekly standup', 'inbox', NOW.toISOString()),
+      { repeat: 'weekly', dueAt: '2026-12-02' },
+      NOW.toISOString(),
+    )
+    store.tasks = [fullDoing, inboxCard]
+
+    // 1. Move rule respects WIP limit on Doing (already 1/1)
+    const moveRule = createBoardRule(
+      {
+        trigger: { type: 'card_moved_to_column', columnId: 'inbox' },
+        actions: [{ type: 'move_to_column', columnId: 'doing' }],
+      },
+      store.columns,
+      NOW.toISOString(),
+    )
+    const blockedMove = applyBoardRule(store, moveRule, NOW)
+    expect(blockedMove.dryRun.affectedCount).toBe(0)
+    expect(blockedMove.nextStore.tasks.filter(t => t.status === 'doing')).toHaveLength(1)
+
+    // 2. Selective undo preserves later title rename and notes edit
+    const tagRule = createBoardRule(
+      {
+        trigger: { type: 'card_moved_to_column', columnId: 'inbox' },
+        actions: [{ type: 'add_tag', tag: 'qa' }, { type: 'set_priority', priority: 'high' }],
+      },
+      store.columns,
+      NOW.toISOString(),
+    )
+    const appliedTag = applyBoardRule(store, tagRule, NOW)
+    const editedAfterRule = {
+      ...appliedTag.nextStore,
+      tasks: appliedTag.nextStore.tasks.map(t =>
+        t.id === inboxCard.id
+          ? updateTaskDetails(t, { title: 'Renamed Weekly Standup', notes: 'Important note', labels: [...t.labels, 'manual'] }, NOW.toISOString())
+          : t,
+      ),
+    }
+    const undoneTag = undoBoardRuleRun(editedAfterRule, appliedTag.snapshot!)
+    const restored = undoneTag.tasks.find(t => t.id === inboxCard.id)!
+    expect(restored.title).toBe('Renamed Weekly Standup')
+    expect(restored.notes).toBe('Important note')
+    expect(restored.priority).toBe('normal')
+    expect(restored.labels).toEqual(['manual'])
+
+    // 3. mark_done on repeating card spawns next occurrence, and undo removes spawned card
+    const doneRule = createBoardRule(
+      {
+        trigger: { type: 'card_moved_to_column', columnId: 'inbox' },
+        actions: [{ type: 'mark_done' }],
+      },
+      store.columns,
+      NOW.toISOString(),
+    )
+    const appliedDone = applyBoardRule(store, doneRule, NOW)
+    expect(appliedDone.nextStore.tasks).toHaveLength(3)
+    const spawned = appliedDone.nextStore.tasks.find(t => t.id !== fullDoing.id && t.id !== inboxCard.id)!
+    expect(spawned.dueAt).toBe('2026-12-09')
+
+    const undoneDone = undoBoardRuleRun(appliedDone.nextStore, appliedDone.snapshot!)
+    expect(undoneDone.tasks).toHaveLength(2)
+    expect(undoneDone.tasks.find(t => t.id === inboxCard.id)?.status).toBe('inbox')
   })
 })

@@ -87,6 +87,20 @@ describe('intakeQueue', () => {
     )
     expect(dup.added).toHaveLength(0)
     expect(dup.next.proposals).toHaveLength(2)
+
+    // Unkeyed duplicate proposals with same source/title/citation also deduplicate
+    const unkeyed1 = ingestCrossAppPayloads(
+      dup.next,
+      [{ source: 'puremail', title: 'Check vendor quote' }],
+      NOW,
+    )
+    const unkeyed2 = ingestCrossAppPayloads(
+      unkeyed1.next,
+      [{ source: 'puremail', title: 'Check vendor quote' }],
+      NOW,
+    )
+    expect(unkeyed1.added).toHaveLength(1)
+    expect(unkeyed2.added).toHaveLength(0)
   })
 
   it('supports approve, schedule, dismiss, and full undo restoring prior state', () => {
@@ -157,6 +171,11 @@ describe('intakeQueue', () => {
     expect(patch.priority).toBe('high')
     expect(patch.ownerName).toBe('Alex')
     expect(patch.notes).toContain('PureMail')
+
+    // Explicitly clearing dueTime yields a date-only dueAt
+    const clearedTimePatch = proposalToTaskPatch(proposal, { dueDate: '2026-12-09', dueTime: undefined })
+    expect(clearedTimePatch.dueAt).toBe('2026-12-09')
+    expect(clearedTimePatch.remindAt).toBeUndefined()
   })
 
   it('persists and reloads queue state from local storage cleanly', () => {

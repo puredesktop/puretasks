@@ -4,6 +4,7 @@ import type { TaskStatus } from '../types'
 import {
   CROSS_APP_BUS_KEY,
   INTAKE_PROPOSAL_EVENT,
+  INTAKE_STORAGE_KEY,
   enqueueFromNlpText,
   enqueueFromRambleTranscript,
   ingestCrossAppPayloads,
@@ -59,19 +60,33 @@ export function useIntakeQueue(
   const stateRef = useRef(state)
   stateRef.current = state
 
+  const readLatestState = useCallback((): IntakeQueueState => {
+    const stored =
+      typeof window !== 'undefined' && window.localStorage.getItem(INTAKE_STORAGE_KEY)
+        ? loadIntakeQueueState()
+        : stateRef.current
+    return stored
+  }, [])
+
   const commit = useCallback((next: IntakeQueueState) => {
     stateRef.current = next
     setState(next)
     saveIntakeQueueState(next)
   }, [])
 
-  // Listen to cross-app bus updates via localStorage events and CustomEvent
+  // Listen to both shared Intake queue updates and cross-app bus updates across tabs/windows
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
+      if (event.key === INTAKE_STORAGE_KEY) {
+        const reloaded = loadIntakeQueueState()
+        stateRef.current = reloaded
+        setState(reloaded)
+        return
+      }
       if (event.key !== CROSS_APP_BUS_KEY) return
       const busItems = readCrossAppBusPayloads()
       if (!busItems.length) return
-      const { next, added } = ingestCrossAppPayloads(stateRef.current, busItems)
+      const { next, added } = ingestCrossAppPayloads(readLatestState(), busItems)
       if (added.length > 0) {
         commit(next)
         onToast?.(`${added.length} new cross-app proposal${added.length === 1 ? '' : 's'} received in Intake`)
@@ -81,7 +96,7 @@ export function useIntakeQueue(
       const detail = (event as CustomEvent<CrossAppProposalInput | CrossAppProposalInput[]>).detail
       if (!detail) return
       const list = Array.isArray(detail) ? detail : [detail]
-      const { next, added } = ingestCrossAppPayloads(stateRef.current, list)
+      const { next, added } = ingestCrossAppPayloads(readLatestState(), list)
       if (added.length > 0) {
         commit(next)
         onToast?.(`${added.length} proposal${added.length === 1 ? '' : 's'} added to Intake`)
@@ -93,48 +108,48 @@ export function useIntakeQueue(
       window.removeEventListener('storage', onStorage)
       window.removeEventListener(INTAKE_PROPOSAL_EVENT, onCustomProposal)
     }
-  }, [commit, onToast])
+  }, [commit, onToast, readLatestState])
 
   const enqueueNlp = useCallback(
     (rawText: string, source: IntakeSource = 'quick-capture', targetColumnId?: TaskStatus) => {
-      const { next, added } = enqueueFromNlpText(stateRef.current, rawText, source, { targetColumnId })
+      const { next, added } = enqueueFromNlpText(readLatestState(), rawText, source, { targetColumnId })
       if (added) commit(next)
       return added
     },
-    [commit],
+    [commit, readLatestState],
   )
 
   const enqueueRamble = useCallback(
     (transcript: string, targetColumnId?: TaskStatus) => {
-      const { next, added } = enqueueFromRambleTranscript(stateRef.current, transcript, { targetColumnId })
+      const { next, added } = enqueueFromRambleTranscript(readLatestState(), transcript, { targetColumnId })
       if (added.length) commit(next)
       return added
     },
-    [commit],
+    [commit, readLatestState],
   )
 
   const ingestPayloads = useCallback(
     (payloads: readonly CrossAppProposalInput[]) => {
-      const { next, added } = ingestCrossAppPayloads(stateRef.current, payloads)
+      const { next, added } = ingestCrossAppPayloads(readLatestState(), payloads)
       if (added.length) commit(next)
       return added
     },
-    [commit],
+    [commit, readLatestState],
   )
 
   const syncCrossAppBus = useCallback(() => {
     const busItems = readCrossAppBusPayloads()
     if (!busItems.length) return 0
-    const { next, added } = ingestCrossAppPayloads(stateRef.current, busItems)
+    const { next, added } = ingestCrossAppPayloads(readLatestState(), busItems)
     if (added.length) commit(next)
     return added.length
-  }, [commit])
+  }, [commit, readLatestState])
 
   const setTargetColumn = useCallback(
     (proposalId: string, columnId: TaskStatus) => {
-      commit(updateProposalTargetColumn(stateRef.current, proposalId, columnId))
+      commit(updateProposalTargetColumn(readLatestState(), proposalId, columnId))
     },
-    [commit],
+    [commit, readLatestState],
   )
 
   const materializeTask = useCallback(
@@ -151,6 +166,24 @@ export function useIntakeQueue(
       const taskId = await session.createTask(proposal.title, validCol)
       if (!taskId) return null
       const patch = proposalToTaskPatch(proposal, overrideSlot)
+      // Preserve any labels/assignee/due added by enabled card_created rules instead of overwriting them.
+      const created = session.readStore().tasks.find(t => t.id === taskId)
+      if (created) {
+        const seen = new Set(created.labels.map(l => l.toLowerCase()))
+        const mergedLabels = [...created.labels]
+        for (const label of patch.labels) {
+          if (!seen.has(label.toLowerCase())) {
+            seen.add(label.toLowerCase())
+            mergedLabels.push(label)
+          }
+        }
+        patch.labels = mergedLabels
+        if (!patch.ownerName && created.ownerName) patch.ownerName = created.ownerName
+        if (!patch.dueAt && created.dueAt) patch.dueAt = created.dueAt
+        if (patch.priority === 'normal' && created.priority !== 'normal') {
+          patch.priority = created.priority
+        }
+      }
       await session.updateTask(taskId, patch)
       if (proposal.citation?.linkType && proposal.citation.resourceId) {
         await session.addLink(taskId, {
@@ -167,17 +200,18 @@ export function useIntakeQueue(
 
   const approve = useCallback(
     async (proposalId: string, columnId?: TaskStatus): Promise<string | null> => {
-      const proposal = stateRef.current.proposals.find(p => p.id === proposalId && p.status === 'pending')
+      const latest = readLatestState()
+      const proposal = latest.proposals.find(p => p.id === proposalId && p.status === 'pending')
       if (!proposal) return null
       const targetCol = columnId ?? proposal.targetColumnId ?? 'inbox'
       const createdId = await materializeTask(proposal, targetCol)
       if (!createdId) return null
-      commit(resolveProposalApprove(stateRef.current, proposalId, createdId))
+      commit(resolveProposalApprove(readLatestState(), proposalId, createdId, undefined, session.storePath))
       const colLabel = session.columns.find(c => c.id === targetCol)?.label ?? targetCol
       onToast?.(`Approved “${proposal.title}” → ${colLabel}`)
       return createdId
     },
-    [commit, materializeTask, onToast, session.columns],
+    [commit, materializeTask, onToast, readLatestState, session.columns, session.storePath],
   )
 
   const schedule = useCallback(
@@ -185,7 +219,8 @@ export function useIntakeQueue(
       proposalId: string,
       slot: { dueDate: string; dueTime?: string; targetColumnId?: TaskStatus },
     ): Promise<string | null> => {
-      const proposal = stateRef.current.proposals.find(p => p.id === proposalId && p.status === 'pending')
+      const latest = readLatestState()
+      const proposal = latest.proposals.find(p => p.id === proposalId && p.status === 'pending')
       if (!proposal) return null
       const targetCol = slot.targetColumnId ?? proposal.targetColumnId ?? 'inbox'
       const createdId = await materializeTask(proposal, targetCol, {
@@ -193,35 +228,48 @@ export function useIntakeQueue(
         dueTime: slot.dueTime,
       })
       if (!createdId) return null
-      commit(resolveProposalSchedule(stateRef.current, proposalId, slot, createdId))
+      commit(resolveProposalSchedule(readLatestState(), proposalId, slot, createdId, undefined, session.storePath))
       onToast?.(`Scheduled “${proposal.title}” for ${slot.dueDate}${slot.dueTime ? ` ${slot.dueTime}` : ''}`)
       return createdId
     },
-    [commit, materializeTask, onToast],
+    [commit, materializeTask, onToast, readLatestState, session.storePath],
   )
 
   const dismiss = useCallback(
     (proposalId: string) => {
-      const proposal = stateRef.current.proposals.find(p => p.id === proposalId && p.status === 'pending')
+      const latest = readLatestState()
+      const proposal = latest.proposals.find(p => p.id === proposalId && p.status === 'pending')
       if (!proposal) return
-      commit(resolveProposalDismiss(stateRef.current, proposalId))
+      commit(resolveProposalDismiss(latest, proposalId))
       onToast?.(`Dismissed “${proposal.title}” — Undo available`)
     },
-    [commit, onToast],
+    [commit, onToast, readLatestState],
   )
 
   const undo = useCallback(
     async (undoId?: string): Promise<IntakeUndoEntry | null> => {
-      const { next, undone } = undoIntakeAction(stateRef.current, undoId)
-      if (!undone) return null
-      if (undone.createdTaskId && session.readStore().tasks.some(t => t.id === undone.createdTaskId)) {
-        await session.deleteTask(undone.createdTaskId)
+      const latest = readLatestState()
+      const candidate = undoId
+        ? latest.undoStack.find(u => u.id === undoId)
+        : latest.undoStack[0]
+      if (!candidate) return null
+      if (candidate.createdTaskId) {
+        const existsHere = session.readStore().tasks.some(t => t.id === candidate.createdTaskId)
+        if (!existsHere && candidate.targetBoardPath && candidate.targetBoardPath !== session.storePath) {
+          onToast?.('Switch back to the original board to undo this approval without leaving a duplicate card.')
+          return null
+        }
+        if (existsHere) {
+          await session.deleteTask(candidate.createdTaskId)
+        }
       }
+      const { next, undone } = undoIntakeAction(latest, candidate.id)
+      if (!undone) return null
       commit(next)
       onToast?.(`Undid ${undone.action} for “${undone.previousProposal.title}”`)
       return undone
     },
-    [commit, onToast, session],
+    [commit, onToast, readLatestState, session],
   )
 
   const pending = useMemo(

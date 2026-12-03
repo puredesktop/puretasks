@@ -13,10 +13,13 @@ import type {
 } from '../types'
 import {
   checklistProgress,
+  columnLoad,
   createActivity,
   createId,
+  createTask,
   dueBucket,
   moveTaskStatus,
+  nextRepeatDue,
   subtasksOf,
   taskColumnsForStore,
   taskStatusLabel,
@@ -69,7 +72,9 @@ export interface RuleUndoSnapshot {
   appliedAt: string
   affectedTaskIds: string[]
   previousTasks: SuiteTask[]
+  diffs: RuleTaskDiff[]
   addedActivityIds: string[]
+  createdTaskIds?: string[]
 }
 
 export interface RuleEventContext {
@@ -230,6 +235,14 @@ function parseTriggerClause(
 ): { ok: true; trigger: RuleTrigger } | { ok: false; error: string } {
   const lower = text.toLowerCase()
 
+  // Reject negated trigger phrases instead of silently inverting intent
+  if (/\b(?:not|never|isn't|aren't|doesn't|don't|without)\b/i.test(text)) {
+    return {
+      ok: false,
+      error: `Negated trigger "${text}" is not supported. State the positive condition instead.`,
+    }
+  }
+
   // 1. subtasks_all_completed
   if (
     /\b(?:all\s+)?(?:subtasks?|checklists?|checklist\s+items?)\b.*\b(?:done|complete|completed|finished)\b/i.test(text) ||
@@ -243,8 +256,14 @@ function parseTriggerClause(
     return { ok: true, trigger: { type: 'card_overdue' } }
   }
 
-  // 3. card_created
+  // 3. card_created (reject extra column qualifiers so conditions are never silently dropped)
   if (/\b(?:is\s+)?(?:created|added|new\s+(?:card|task))\b/i.test(text) && !/\btag|label\b/i.test(text)) {
+    if (/\b(?:in|into|to)\s+\S+/i.test(text)) {
+      return {
+        ok: false,
+        error: `Column-scoped creation ("${text}") is not supported as a single trigger. Use "When a card is created, …" for all new cards, or "When a card moves to <Column>, …" to target a specific column.`,
+      }
+    }
     return { ok: true, trigger: { type: 'card_created' } }
   }
 
@@ -325,6 +344,14 @@ function parseSingleAction(
   columns: readonly TaskColumn[],
 ): { ok: true; action: RuleAction } | { ok: false; error: string } {
   const s = segment.trim()
+
+  // Reject negated actions ("do not mark done", "never assign", "don't move") instead of inverting intent
+  if (/^(?:do\s+not|don't|never|not\s+to|without)\b/i.test(s) || /\b(?:do\s+not|don't|never)\s+/i.test(s)) {
+    return {
+      ok: false,
+      error: `Negated action "${s}" is not supported. Use explicit positive actions (e.g. "flag attention", "add tag #hold", "set priority high").`,
+    }
+  }
 
   // 1. mark_done
   if (/\b(?:mark(?:\s+it|\s+card|\s+task)?\s+(?:as\s+)?(?:done|complete|completed)|complete\s+(?:it|card|task))\b/i.test(s)) {
@@ -555,12 +582,30 @@ function addDaysFromDate(now: Date, days: number): string {
   return formatIsoDate(d)
 }
 
+function buildColumnLoads(store: TasksStore, columns: readonly TaskColumn[]): Map<TaskStatus, number> {
+  const loads = new Map<TaskStatus, number>()
+  for (const col of columns) loads.set(col.id, columnLoad(store, col.id))
+  return loads
+}
+
+function canMoveIntoColumn(
+  targetCol: TaskColumn,
+  currentStatus: TaskStatus,
+  loads: Map<TaskStatus, number>,
+): boolean {
+  if (currentStatus === targetCol.id) return false
+  if (!targetCol.wipLimit) return true
+  const currentCount = loads.get(targetCol.id) ?? 0
+  return currentCount < targetCol.wipLimit
+}
+
 function applyActionsToTask(
   task: SuiteTask,
   actions: readonly RuleAction[],
   columns: readonly TaskColumn[],
   now: Date,
-): { nextTask: SuiteTask; changes: string[] } {
+  loads: Map<TaskStatus, number>,
+): { nextTask: SuiteTask; changes: string[]; spawnedRepeat?: SuiteTask } {
   const nowIso = now.toISOString()
   let current: SuiteTask = {
     ...task,
@@ -568,6 +613,8 @@ function applyActionsToTask(
     comments: [...task.comments],
   }
   const changes: string[] = []
+  let completedThisRun = false
+  const wasDone = Boolean(columns.find(c => c.id === task.status)?.done)
 
   for (const action of actions) {
     switch (action.type) {
@@ -589,11 +636,15 @@ function applyActionsToTask(
       }
       case 'move_to_column': {
         const targetCol = action.columnId && columns.find(c => c.id === action.columnId)
-        if (targetCol && current.status !== targetCol.id) {
+        if (targetCol && canMoveIntoColumn(targetCol, current.status, loads)) {
+          const prevStatus = current.status
           changes.push(
-            `Column: ${taskStatusLabel([...columns], current.status)} → ${targetCol.label}`,
+            `Column: ${taskStatusLabel([...columns], prevStatus)} → ${targetCol.label}`,
           )
+          loads.set(prevStatus, Math.max(0, (loads.get(prevStatus) ?? 1) - 1))
+          loads.set(targetCol.id, (loads.get(targetCol.id) ?? 0) + 1)
           current = moveTaskStatus(current, targetCol.id, nowIso, undefined, Boolean(targetCol.done))
+          if (targetCol.done && !wasDone) completedThisRun = true
         }
         break
       }
@@ -616,11 +667,16 @@ function applyActionsToTask(
       }
       case 'mark_done': {
         const doneColId = findDoneColumnId(columns)
-        if (current.status !== doneColId) {
+        const doneCol = columns.find(c => c.id === doneColId)
+        if (doneCol && canMoveIntoColumn(doneCol, current.status, loads)) {
+          const prevStatus = current.status
           changes.push(
-            `Column: ${taskStatusLabel([...columns], current.status)} → ${taskStatusLabel([...columns], doneColId)}`,
+            `Column: ${taskStatusLabel([...columns], prevStatus)} → ${doneCol.label}`,
           )
-          current = moveTaskStatus(current, doneColId, nowIso, undefined, true)
+          loads.set(prevStatus, Math.max(0, (loads.get(prevStatus) ?? 1) - 1))
+          loads.set(doneCol.id, (loads.get(doneCol.id) ?? 0) + 1)
+          current = moveTaskStatus(current, doneCol.id, nowIso, undefined, true)
+          if (!wasDone) completedThisRun = true
         }
         break
       }
@@ -639,7 +695,36 @@ function applyActionsToTask(
     }
   }
 
-  return { nextTask: current, changes }
+  let spawnedRepeat: SuiteTask | undefined
+  if (completedThisRun && current.repeat && current.repeat !== 'none') {
+    const repeatDue = nextRepeatDue(current.dueAt, current.repeat, now)
+    if (repeatDue) {
+      const firstOpen = columns.find(c => !c.done && !c.hidden)?.id ?? 'inbox'
+      spawnedRepeat = updateTaskDetails(
+        {
+          ...createTask(current.projectId, current.title, firstOpen, nowIso),
+          notes: current.notes,
+          priority: current.priority,
+          ownerName: current.ownerName,
+          labels: [...current.labels],
+          links: current.links.map(l => ({ ...l })),
+          repeat: current.repeat,
+          estimateHours: current.estimateHours,
+          parentId: current.parentId,
+        },
+        {
+          dueAt: repeatDue,
+          checklists: current.checklists.map(list => ({
+            ...list,
+            items: list.items.map(item => ({ ...item, done: false })),
+          })),
+        },
+        nowIso,
+      )
+    }
+  }
+
+  return { nextTask: current, changes, ...(spawnedRepeat ? { spawnedRepeat } : {}) }
 }
 
 /**
@@ -652,6 +737,7 @@ export function dryRunBoardRule(
   event?: RuleEventContext,
 ): RuleDryRunResult {
   const columns = taskColumnsForStore(store)
+  const loads = buildColumnLoads(store, columns)
   const projectId = store.projects[0]?.id
   const candidates = store.tasks.filter(
     task => (!projectId || task.projectId === projectId) && !task.archivedAt,
@@ -663,7 +749,7 @@ export function dryRunBoardRule(
   for (const task of candidates) {
     if (!taskMatchesRuleTrigger(task, rule.trigger, store, event, now)) continue
     matchedCount += 1
-    const { nextTask, changes } = applyActionsToTask(task, rule.actions, columns, now)
+    const { nextTask, changes } = applyActionsToTask(task, rule.actions, columns, now, loads)
     if (changes.length === 0) continue
     diffs.push({
       taskId: task.id,
@@ -733,17 +819,36 @@ export function applyBoardRule(
     return { nextStore: store, snapshot: null, dryRun }
   }
 
+  const loads = buildColumnLoads(store, columns)
   const diffIds = new Set(dryRun.diffs.map(d => d.taskId))
   const previousTasks: SuiteTask[] = []
   const addedActivities: TaskActivity[] = []
+  const spawnedRepeats: SuiteTask[] = []
 
   const tasks = store.tasks.map(task => {
     if (!diffIds.has(task.id)) return task
     previousTasks.push(cloneTask(task))
-    const { nextTask, changes } = applyActionsToTask(task, rule.actions, columns, now)
+    const { nextTask, changes, spawnedRepeat } = applyActionsToTask(
+      task,
+      rule.actions,
+      columns,
+      now,
+      loads,
+    )
     if (changes.length > 0) {
       addedActivities.push(
         createActivity(task.id, 'rule', `Rule “${rule.name}”: ${changes.join(', ')}`, nowIso),
+      )
+    }
+    if (spawnedRepeat) {
+      spawnedRepeats.push(spawnedRepeat)
+      addedActivities.push(
+        createActivity(
+          spawnedRepeat.id,
+          'create',
+          `Repeats ${task.repeat}: next due ${spawnedRepeat.dueAt}`,
+          nowIso,
+        ),
       )
     }
     return nextTask
@@ -762,13 +867,20 @@ export function applyBoardRule(
     appliedAt: nowIso,
     affectedTaskIds: previousTasks.map(t => t.id),
     previousTasks,
+    diffs: dryRun.diffs.map(d => ({
+      ...d,
+      before: { ...d.before, labels: [...d.before.labels] },
+      after: { ...d.after, labels: [...d.after.labels] },
+      changes: [...d.changes],
+    })),
     addedActivityIds: addedActivities.map(a => a.id),
+    ...(spawnedRepeats.length ? { createdTaskIds: spawnedRepeats.map(t => t.id) } : {}),
   }
 
   return {
     nextStore: {
       ...store,
-      tasks,
+      tasks: [...spawnedRepeats, ...tasks],
       activity: [...addedActivities, ...store.activity],
       ...(store.rules ? { rules } : {}),
     },
@@ -778,21 +890,86 @@ export function applyBoardRule(
 }
 
 /**
- * Reverses a previous rule run, restoring every affected card to its exact pre-run state.
+ * Reverses a previous rule run selectively on the fields the rule changed,
+ * preserving any subsequent unrelated user edits (renames, notes, comments, checklists, links, later labels).
  */
 export function undoBoardRuleRun(
   store: TasksStore,
   snapshot: RuleUndoSnapshot,
 ): TasksStore {
-  const restoreById = new Map(snapshot.previousTasks.map(t => [t.id, cloneTask(t)]))
+  const diffById = new Map((snapshot.diffs ?? []).map(d => [d.taskId, d]))
+  const prevById = new Map(snapshot.previousTasks.map(t => [t.id, t]))
   const removeActivityIds = new Set(snapshot.addedActivityIds)
+  const removeCreatedTaskIds = new Set(snapshot.createdTaskIds ?? [])
   let changed = false
 
-  const tasks = store.tasks.map(task => {
-    const prev = restoreById.get(task.id)
+  const filteredTasks = removeCreatedTaskIds.size
+    ? store.tasks.filter(task => {
+        if (removeCreatedTaskIds.has(task.id)) {
+          changed = true
+          return false
+        }
+        return true
+      })
+    : store.tasks
+
+  const tasks = filteredTasks.map(task => {
+    const diff = diffById.get(task.id)
+    const prev = prevById.get(task.id)
     if (!prev) return task
-    changed = true
-    return prev
+    if (!diff) {
+      changed = true
+      return cloneTask(prev)
+    }
+
+    let next: SuiteTask = task
+    const nowIso = new Date().toISOString()
+
+    // Revert status/completedAt only if the rule changed status
+    if (diff.before.status !== diff.after.status) {
+      next = {
+        ...next,
+        status: diff.before.status,
+        completedAt: diff.before.completedAt,
+        updatedAt: nowIso,
+      }
+      changed = true
+    }
+
+    // Revert priority only if the rule changed priority
+    if (diff.before.priority !== diff.after.priority) {
+      next = { ...next, priority: diff.before.priority, updatedAt: nowIso }
+      changed = true
+    }
+
+    // Revert dueAt only if the rule changed dueAt
+    if (diff.before.dueAt !== diff.after.dueAt) {
+      next = { ...next, dueAt: diff.before.dueAt, updatedAt: nowIso }
+      changed = true
+    }
+
+    // Revert ownerName only if the rule changed ownerName
+    if (diff.before.ownerName !== diff.after.ownerName) {
+      next = { ...next, ownerName: diff.before.ownerName, updatedAt: nowIso }
+      changed = true
+    }
+
+    // Remove only the labels that the rule added (preserving any labels added afterward!)
+    const beforeSet = new Set(diff.before.labels.map(l => l.toLowerCase()))
+    const addedByRule = new Set(
+      diff.after.labels
+        .filter(l => !beforeSet.has(l.toLowerCase()))
+        .map(l => l.toLowerCase()),
+    )
+    if (addedByRule.size > 0) {
+      const nextLabels = next.labels.filter(l => !addedByRule.has(l.toLowerCase()))
+      if (nextLabels.length !== next.labels.length) {
+        next = { ...next, labels: nextLabels, updatedAt: nowIso }
+        changed = true
+      }
+    }
+
+    return next
   })
 
   const activity = store.activity.filter(item => {

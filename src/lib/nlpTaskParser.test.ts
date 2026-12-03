@@ -124,7 +124,7 @@ describe('nlpTaskParser', () => {
     expect(hasNlpMetadata(parsed)).toBe(false)
   })
 
-  it('leaves plain task titles completely untouched', () => {
+  it('leaves plain task titles and bare 3-letter words like Sun completely untouched', () => {
     const parsed = parseNlpTask('Buy paint', NOW)
     expect(parsed.title).toBe('Buy paint')
     expect(parsed.dueDate).toBeUndefined()
@@ -133,5 +133,10 @@ describe('nlpTaskParser', () => {
     expect(parsed.labels).toEqual([])
     expect(parsed.tokens).toEqual([])
     expect(hasNlpMetadata(parsed)).toBe(false)
+
+    const sunGlare = parseNlpTask('Fix Sun glare', NOW)
+    expect(sunGlare.title).toBe('Fix Sun glare')
+    expect(sunGlare.dueDate).toBeUndefined()
+    expect(hasNlpMetadata(sunGlare)).toBe(false)
   })
 })
