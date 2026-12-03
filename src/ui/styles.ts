@@ -214,6 +214,14 @@ export const TasksStyles = createGlobalStyle`
   /* A scrollbar coming or going never shifts the layout sideways. */
   html { scrollbar-gutter: stable; }
 
+  /* A phone, or held in PureMobile (?embed=mobile): the page is never wider than the screen; strips scroll inside themselves. */
+  @media (max-width: 640px) {
+    html, body, #root { max-width: 100%; overflow-x: hidden; }
+  }
+  html[data-embed='mobile'],
+  html[data-embed='mobile'] body,
+  html[data-embed='mobile'] #root { max-width: 100%; overflow-x: hidden; }
+
   /* Beats the desktop's frost and wallpaper on body, which say !important too. */
   :root:root:root body { background: var(--n-sheet) !important; color: var(--n-ink); }
 

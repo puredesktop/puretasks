@@ -25,6 +25,7 @@ export function FilterBar({
   onClearSelection,
   onToast,
   summary,
+  phone = false,
 }: {
   session: TasksSessionState
   groupBy: GroupBy
@@ -35,6 +36,8 @@ export function FilterBar({
   onClearSelection: () => void
   onToast: (text: string) => void
   summary: string
+  /** A phone: no kicker, and no swimlanes (the phone board is one lane at a time). */
+  phone?: boolean
 }): React.ReactElement {
   const [open, setOpen] = useState<Open>(null)
   const [anchor, setAnchor] = useState<DOMRect | null>(null)
@@ -152,7 +155,7 @@ export function FilterBar({
   const active = filters.status !== 'all' || filters.label || filters.owner || filters.query || dueFilter || priorityFilter
   return (
     <FilterRow ref={rowRef}>
-      <Kicker>Filters</Kicker>
+      {phone ? null : <Kicker>Filters</Kicker>}
       <FilterPills>
       <Pill type="button" $on={Boolean(filters.owner)} onClick={toggle('owner')}>{filters.owner ? `Owner: ${filters.owner === UNASSIGNED_OWNER_FILTER ? 'Nobody' : filters.owner} ×` : <>Owner <Caret /></>}</Pill>
       <Pill type="button" $on={filters.status !== 'all'} onClick={toggle('status')}>{filters.status !== 'all' ? `Status: ${session.columns.find(column => column.id === filters.status)?.label ?? filters.status} ×` : <>Status <Caret /></>}</Pill>
@@ -162,7 +165,7 @@ export function FilterBar({
       {active ? <Pill type="button" $quiet onClick={() => session.setFilters(DEFAULT_FILTERS)}>Clear</Pill> : null}
       </FilterPills>
       <Divider />
-      {session.viewMode === 'board' ? <Pill type="button" $on={swimlanes !== 'none'} onClick={toggle('lanes')}>Swimlanes: {swimlanes} <Caret /></Pill> : null}
+      {session.viewMode === 'board' && !phone ? <Pill type="button" $on={swimlanes !== 'none'} onClick={toggle('lanes')}>Swimlanes: {swimlanes} <Caret /></Pill> : null}
       {session.viewMode === 'list' ? <Pill type="button" $on={groupBy !== 'none'} onClick={toggle('group')}>Group: {groupBy} <Caret /></Pill> : null}
       <Pill type="button" onClick={toggle('views')}>Views{session.filterViews.length ? ` (${session.filterViews.length})` : ''} <Caret /></Pill>
       <Pill type="button" $accent={open === 'saveView'} onClick={toggle('saveView')}>Save view</Pill>
