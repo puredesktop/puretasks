@@ -7,6 +7,7 @@ import {
   INTAKE_STORAGE_KEY,
   enqueueFromNlpText,
   enqueueFromRambleTranscript,
+  envelopeToCrossAppProposalInput,
   ingestCrossAppPayloads,
   loadIntakeQueueState,
   proposalToTaskPatch,
@@ -14,6 +15,7 @@ import {
   resolveProposalApprove,
   resolveProposalDismiss,
   resolveProposalSchedule,
+  revokePendingBusProposal,
   saveIntakeQueueState,
   undoIntakeAction,
   updateProposalTargetColumn,
@@ -23,6 +25,11 @@ import {
   type IntakeSource,
   type IntakeUndoEntry,
 } from '../lib/intakeQueue'
+import {
+  getSharedProposalBus,
+  proposalAppDisplayName,
+  type ProposalBusClient,
+} from '../lib/proposalBus'
 
 export interface IntakeQueueApi {
   proposals: IntakeProposal[]
@@ -47,12 +54,22 @@ export interface IntakeQueueApi {
 export function useIntakeQueue(
   session: TasksSessionState,
   onToast?: (message: string) => void,
+  busClient?: ProposalBusClient,
 ): IntakeQueueApi {
+  const bus = busClient ?? getSharedProposalBus()
+
   const [state, setState] = useState<IntakeQueueState>(() => {
-    const initial = loadIntakeQueueState()
-    const busItems = readCrossAppBusPayloads()
-    if (busItems.length > 0) {
-      return ingestCrossAppPayloads(initial, busItems).next
+    let initial = loadIntakeQueueState()
+    const legacyBusItems = readCrossAppBusPayloads()
+    if (legacyBusItems.length > 0) {
+      initial = ingestCrossAppPayloads(initial, legacyBusItems).next
+    }
+    const liveEnvelopes = bus
+      .list({ targetApp: 'puretasks', status: 'pending' })
+      .map(env => envelopeToCrossAppProposalInput(env))
+      .filter((item): item is CrossAppProposalInput => item !== null)
+    if (liveEnvelopes.length > 0) {
+      initial = ingestCrossAppPayloads(initial, liveEnvelopes).next
     }
     return initial
   })
@@ -104,11 +121,42 @@ export function useIntakeQueue(
     }
     window.addEventListener('storage', onStorage)
     window.addEventListener(INTAKE_PROPOSAL_EVENT, onCustomProposal)
+
+    // Subscribe to the live Cross-App Proposal Bus (BroadcastChannel + localStorage + Desktop IPC + PureServer relay)
+    const unsubscribeBus = bus.subscribe(
+      event => {
+        const env = event.envelope
+        if (env.targetApp !== 'puretasks') return
+        if (event.type === 'decide' && env.status === 'undone') {
+          const { next, removed } = revokePendingBusProposal(readLatestState(), env.id)
+          if (removed) {
+            commit(next)
+            onToast?.(`Revoked by ${proposalAppDisplayName(env.sourceApp)}: “${removed.title}”`)
+          }
+          return
+        }
+        if (env.status === 'pending') {
+          const payload = envelopeToCrossAppProposalInput(env)
+          if (!payload) return
+          const { next, added } = ingestCrossAppPayloads(readLatestState(), [payload])
+          if (added.length > 0) {
+            commit(next)
+            onToast?.(`From ${proposalAppDisplayName(env.sourceApp)}: “${added[0]!.title}”`)
+          }
+        }
+      },
+      { targetApp: 'puretasks', status: 'all' },
+    )
+
+    // Pull any pending proposals from cloud PureServer relay on mount (no-op when offline/unconfigured)
+    void bus.syncFromCloud({ targetApp: 'puretasks', status: 'pending' })
+
     return () => {
       window.removeEventListener('storage', onStorage)
       window.removeEventListener(INTAKE_PROPOSAL_EVENT, onCustomProposal)
+      unsubscribeBus()
     }
-  }, [commit, onToast, readLatestState])
+  }, [bus, commit, onToast, readLatestState])
 
   const enqueueNlp = useCallback(
     (rawText: string, source: IntakeSource = 'quick-capture', targetColumnId?: TaskStatus) => {
@@ -138,12 +186,18 @@ export function useIntakeQueue(
   )
 
   const syncCrossAppBus = useCallback(() => {
-    const busItems = readCrossAppBusPayloads()
-    if (!busItems.length) return 0
-    const { next, added } = ingestCrossAppPayloads(readLatestState(), busItems)
+    const legacyItems = readCrossAppBusPayloads()
+    const liveItems = bus
+      .list({ targetApp: 'puretasks', status: 'pending' })
+      .map(env => envelopeToCrossAppProposalInput(env))
+      .filter((item): item is CrossAppProposalInput => item !== null)
+    const combined = [...liveItems, ...legacyItems]
+    void bus.syncFromCloud({ targetApp: 'puretasks', status: 'pending' })
+    if (!combined.length) return 0
+    const { next, added } = ingestCrossAppPayloads(readLatestState(), combined)
     if (added.length) commit(next)
     return added.length
-  }, [commit, readLatestState])
+  }, [bus, commit, readLatestState])
 
   const setTargetColumn = useCallback(
     (proposalId: string, columnId: TaskStatus) => {
@@ -215,11 +269,14 @@ export function useIntakeQueue(
         return null
       }
       commit(resolveProposalApprove(fresh, proposalId, createdId, undefined, session.storePath))
+      if (proposal.busEnvelopeId) {
+        void bus.decide(proposal.busEnvelopeId, 'accept')
+      }
       const colLabel = session.columns.find(c => c.id === targetCol)?.label ?? targetCol
       onToast?.(`Approved “${proposal.title}” → ${colLabel}`)
       return createdId
     },
-    [commit, materializeTask, onToast, readLatestState, session],
+    [bus, commit, materializeTask, onToast, readLatestState, session],
   )
 
   const schedule = useCallback(
@@ -244,10 +301,13 @@ export function useIntakeQueue(
         return null
       }
       commit(resolveProposalSchedule(fresh, proposalId, slot, createdId, undefined, session.storePath))
+      if (proposal.busEnvelopeId) {
+        void bus.decide(proposal.busEnvelopeId, 'accept')
+      }
       onToast?.(`Scheduled “${proposal.title}” for ${slot.dueDate}${slot.dueTime ? ` ${slot.dueTime}` : ''}`)
       return createdId
     },
-    [commit, materializeTask, onToast, readLatestState, session],
+    [bus, commit, materializeTask, onToast, readLatestState, session],
   )
 
   const dismiss = useCallback(
@@ -256,9 +316,12 @@ export function useIntakeQueue(
       const proposal = latest.proposals.find(p => p.id === proposalId && p.status === 'pending')
       if (!proposal) return
       commit(resolveProposalDismiss(latest, proposalId))
+      if (proposal.busEnvelopeId) {
+        void bus.decide(proposal.busEnvelopeId, 'dismiss')
+      }
       onToast?.(`Dismissed “${proposal.title}” — Undo available`)
     },
-    [commit, onToast, readLatestState],
+    [bus, commit, onToast, readLatestState],
   )
 
   const undo = useCallback(

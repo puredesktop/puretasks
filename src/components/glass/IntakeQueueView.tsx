@@ -4,8 +4,10 @@ import {
   CalendarClock,
   Check,
   Inbox,
+  LayoutGrid,
   Mail,
   Mic,
+  Radio,
   RefreshCw,
   Sparkles,
   Undo2,
@@ -17,12 +19,14 @@ import { styled } from 'styled-components'
 import type { TasksSessionState } from '../../hooks/useTasksSession'
 import type { IntakeQueueApi } from '../../hooks/useIntakeQueue'
 import {
+  INTAKE_ORIGIN_BADGE_LABELS,
   INTAKE_SOURCE_LABELS,
   findPotentialDuplicate,
   type CrossAppProposalInput,
   type IntakeProposal,
   type IntakeSource,
 } from '../../lib/intakeQueue'
+import { getSharedProposalBus } from '../../lib/proposalBus'
 import { formatEstimateMinutes, formatIsoDate } from '../../lib/nlpTaskParser'
 import { SAMPLE_RAMBLE_TRANSCRIPT, splitRambleTranscript } from '../../lib/rambleCapture'
 import {
@@ -86,7 +90,77 @@ const FilterTab = styled.button<{ $active?: boolean }>`
   cursor: pointer;
   &:hover { color: var(--n-ink); background: ${({ $active }) => ($active ? 'var(--p-chosen)' : 'var(--n-hover)')}; }
   &:focus-visible { outline: 2px solid var(--p-text); outline-offset: -2px; }
-  svg { flex: none; }
+  svg { flex: none; color: var(--tab-mark, currentColor); }
+  /* A source tab's icon carries its origin colour, matching the badge on each card. */
+  &[data-source-tab='puremail'] { --tab-mark: var(--p-working-text); }
+  &[data-source-tab='puremeet'] { --tab-mark: var(--p-made-by-ai-text); }
+  &[data-source-tab='purewhiteboard'] { --tab-mark: var(--p-people-text); }
+  &[data-source-tab='ramble'] { --tab-mark: var(--p-needs-you-text); }
+`
+
+/** The Proposal Bus panel's head: its title on one line, then sync and the three source arrivals as one wrapping group. */
+const BusPanelHead = styled(PanelHead)`
+  justify-content: space-between;
+  row-gap: 8px;
+  .panel-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: 1 1 280px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    > svg { flex: none; color: var(--p-done-text); }
+  }
+  .panel-sub { color: var(--n-soft); font-weight: 400; }
+  .bus-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    max-width: 100%;
+  }
+  ${narrowMedia} {
+    .panel-title { flex-basis: 100%; }
+    .bus-actions { flex: 1 1 100%; > button { flex: 1 1 auto; } }
+  }
+`
+
+type OriginTone = 'working' | 'made-by-ai' | 'people' | 'done' | 'needs-you' | 'idle'
+
+/**
+ * Where a proposal came from: a flat chip on its source's tint with a square accent bar at the left, its own icon in place of
+ * the generic tag stub. Mail blue, Meet violet, Whiteboard teal; every theme supplies the --p-<tone>-* ramp.
+ */
+const OriginBadge = styled.span<{ $tone: OriginTone }>`
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 5px;
+  box-sizing: border-box;
+  height: 20px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 0 7px 0 6px;
+  border: 1px solid var(--p-${({ $tone }) => $tone}-line);
+  border-left: 3px solid var(--p-${({ $tone }) => $tone}-text);
+  border-radius: 0;
+  background: var(--p-${({ $tone }) => $tone}-tint);
+  color: var(--p-${({ $tone }) => $tone}-on-tint);
+  font: 600 11px/1 var(--platform-typography-font-family);
+  white-space: nowrap;
+  cursor: default;
+  > svg { flex: none; color: var(--p-${({ $tone }) => $tone}-text); }
+  > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+`
+
+/** Live Bus provenance: the transport, not the source, so it reads as an outlined sheet chip with a green edge, not a tint. */
+const LiveBusBadge = styled(OriginBadge)`
+  background: var(--n-sheet);
+  border-color: var(--p-done-line);
+  border-left-color: var(--p-done-text);
+  color: var(--p-done-text);
+  letter-spacing: 0.02em;
 `
 
 const UndoBanner = styled.div`
@@ -248,15 +322,17 @@ const ComposerForm = styled.form`
 function sourceIcon(source: IntakeSource): React.ReactElement {
   if (source === 'puremail') return <Mail size={12} aria-hidden="true" />
   if (source === 'puremeet') return <Video size={12} aria-hidden="true" />
+  if (source === 'purewhiteboard') return <LayoutGrid size={12} aria-hidden="true" />
   if (source === 'ramble') return <Mic size={12} aria-hidden="true" />
   return <Sparkles size={12} aria-hidden="true" />
 }
 
-function sourceTone(source: IntakeSource): 'link' | 'ai' | 'pri' | undefined {
-  if (source === 'puremail') return 'link'
-  if (source === 'puremeet') return 'ai'
-  if (source === 'ramble') return 'pri'
-  return undefined
+function sourceTone(source: IntakeSource): OriginTone {
+  if (source === 'puremail') return 'working'
+  if (source === 'puremeet') return 'made-by-ai'
+  if (source === 'purewhiteboard') return 'people'
+  if (source === 'ramble') return 'needs-you'
+  return 'idle'
 }
 
 function offsetDate(days: number): string {
@@ -312,6 +388,7 @@ export function IntakeQueueView({
     const counts: Record<IntakeSource, number> = {
       puremail: 0,
       puremeet: 0,
+      purewhiteboard: 0,
       ramble: 0,
       'quick-capture': 0,
     }
@@ -373,37 +450,66 @@ export function IntakeQueueView({
     }
   }
 
-  const simulateCrossAppArrival = (source: 'puremail' | 'puremeet') => {
-    const sample: CrossAppProposalInput =
-      source === 'puremail'
-        ? {
-            source: 'puremail',
-            rawText: 'Reply to vendor invoice query before tomorrow 2pm #finance !high @alex 20m',
-            notes: 'Email flagged as action-required in PureMail inbox.',
-            citation: {
-              app: 'PureMail',
-              label: 'Invoice #4082 — Instrumentation Renewal',
-              senderOrSpeaker: 'Billing Desk',
-              timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-              resourceId: `mail-${Date.now()}`,
-              linkType: 'mail',
-            },
-          }
-        : {
-            source: 'puremeet',
-            rawText: 'Share benchmark slides with steering committee next Wednesday #research @maya 45m',
-            notes: 'Action item extracted locally from PureMeet transcript.',
-            citation: {
-              app: 'PureMeet',
-              label: 'Steering Committee Check-in',
-              senderOrSpeaker: 'Jordan Patel',
-              timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-              resourceId: `meet-${Date.now()}`,
-              linkType: 'video',
-            },
-          }
-    const added = intake.ingestPayloads([sample])
-    if (added.length) onToast(`Received ${INTAKE_SOURCE_LABELS[source]} proposal`)
+  const simulateCrossAppArrival = (source: 'puremail' | 'puremeet' | 'purewhiteboard') => {
+    const bus = getSharedProposalBus()
+    const stamp = Date.now()
+    const timeStr = new Date(stamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    if (source === 'puremail') {
+      void bus.publish({
+        sourceApp: 'puremail',
+        targetApp: 'puretasks',
+        kind: 'task',
+        title: 'Reply to vendor invoice query before tomorrow 2pm',
+        body: 'Email flagged as action-required in PureMail Morning Triage.',
+        metadata: { priority: 'high', labels: ['finance'], assignee: 'Alex', estimateMinutes: 20, dueHint: 'tomorrow 2pm' },
+        origin: {
+          app: 'puremail',
+          itemId: `mail-${stamp}`,
+          label: 'Invoice #4082 — Instrumentation Renewal',
+          deepLink: `purescience://puremail/thread/mail-${stamp}`,
+          senderOrSpeaker: 'Billing Desk',
+          timestamp: timeStr,
+        },
+        idempotencyKey: `sample:puremail:${stamp}`,
+      })
+      return
+    }
+    if (source === 'puremeet') {
+      void bus.publish({
+        sourceApp: 'puremeet',
+        targetApp: 'puretasks',
+        kind: 'task',
+        title: 'Share benchmark slides with steering committee',
+        body: 'Action item approved from PureMeet Post-Meeting Proposal Deck.',
+        metadata: { priority: 'normal', labels: ['research'], assignee: 'Maya', estimateMinutes: 45, dueHint: 'next Wednesday' },
+        origin: {
+          app: 'puremeet',
+          itemId: `meet-${stamp}`,
+          label: 'Steering Committee Check-in (14:22)',
+          deepLink: `purescience://puremeet/meeting/meet-${stamp}?at=862000`,
+          senderOrSpeaker: 'Jordan Patel',
+          timestamp: timeStr,
+        },
+        idempotencyKey: `sample:puremeet:${stamp}`,
+      })
+      return
+    }
+    void bus.publish({
+      sourceApp: 'purewhiteboard',
+      targetApp: 'puretasks',
+      kind: 'task',
+      title: 'Harden webhook idempotency keys in relay gateway',
+      body: 'Cluster: API Hardening · 4 votes · High priority workshop action.',
+      metadata: { priority: 'high', cluster: 'API Hardening', votes: 4, labels: ['api-hardening', 'workshop'] },
+      origin: {
+        app: 'purewhiteboard',
+        itemId: `sticky-${stamp}`,
+        label: 'Architecture Retro · API Hardening',
+        deepLink: `purescience://purewhiteboard/sticky/sticky-${stamp}`,
+        timestamp: timeStr,
+      },
+      idempotencyKey: `sample:purewhiteboard:${stamp}`,
+    })
   }
 
   return (
@@ -442,7 +548,7 @@ export function IntakeQueueView({
       </PlaceHeader>
 
       <Lede>
-        Review proposals from Quick Capture, Local Whisper Ramble, PureMail, and PureMeet before they land on your board. Nothing writes to a column until you approve or schedule it.
+        Live Universal Intake receiving proposals from PureMail, PureMeet, PureWhiteboard, Quick Capture, and Local Whisper Ramble. Nothing writes to a column until you approve or schedule it.
       </Lede>
 
       {intake.lastUndo ? (
@@ -522,27 +628,38 @@ export function IntakeQueueView({
 
       {composer === 'import' ? (
         <PanelSection aria-label="Cross-app proposal import">
-          <PanelHead>
-            <span className="panel-title">Cross-App Proposal Bus (PureMail / PureMeet)</span>
-            <Pill
-              type="button"
-              onClick={() => {
-                const count = intake.syncCrossAppBus()
-                onToast(count ? `Synced ${count} proposal${count === 1 ? '' : 's'} from local bus` : 'Local proposal bus is up to date')
-              }}
-            >
-              <RefreshCw size={12} aria-hidden="true" />
-              Sync local bus
-            </Pill>
-            <Pill type="button" onClick={() => simulateCrossAppArrival('puremail')}>
-              <Mail size={12} aria-hidden="true" />
-              Sample PureMail
-            </Pill>
-            <Pill type="button" onClick={() => simulateCrossAppArrival('puremeet')}>
-              <Video size={12} aria-hidden="true" />
-              Sample PureMeet
-            </Pill>
-          </PanelHead>
+          <BusPanelHead>
+            <span className="panel-title">
+              <Radio size={13} aria-hidden="true" />
+              <span>
+                Live Cross-App Proposal Bus <span className="panel-sub">(PureMail · PureMeet · PureWhiteboard)</span>
+              </span>
+            </span>
+            <div className="bus-actions">
+              <Pill
+                type="button"
+                onClick={() => {
+                  const count = intake.syncCrossAppBus()
+                  onToast(count ? `Synced ${count} live proposal${count === 1 ? '' : 's'} from Proposal Bus` : 'Proposal Bus is up to date')
+                }}
+              >
+                <RefreshCw size={12} aria-hidden="true" />
+                Sync Proposal Bus
+              </Pill>
+              <Pill type="button" onClick={() => simulateCrossAppArrival('puremail')}>
+                <Mail size={12} aria-hidden="true" />
+                From PureMail
+              </Pill>
+              <Pill type="button" onClick={() => simulateCrossAppArrival('puremeet')}>
+                <Video size={12} aria-hidden="true" />
+                From PureMeet
+              </Pill>
+              <Pill type="button" onClick={() => simulateCrossAppArrival('purewhiteboard')}>
+                <LayoutGrid size={12} aria-hidden="true" />
+                From PureWhiteboard
+              </Pill>
+            </div>
+          </BusPanelHead>
           <TextArea
             aria-label="Cross-app proposal JSON"
             rows={3}
@@ -575,11 +692,12 @@ export function IntakeQueueView({
           Pending
           <CountBadge $tone={intake.pendingCount > 0 ? 'alert' : undefined}>{intake.pendingCount}</CountBadge>
         </FilterTab>
-        {(['puremail', 'puremeet', 'ramble', 'quick-capture'] as IntakeSource[]).map(src => (
+        {(['puremail', 'puremeet', 'purewhiteboard', 'ramble', 'quick-capture'] as IntakeSource[]).map(src => (
           <FilterTab
             key={src}
             type="button"
             role="tab"
+            data-source-tab={src}
             aria-selected={tab === 'pending' && sourceFilter === src}
             $active={tab === 'pending' && sourceFilter === src}
             onClick={() => { setTab('pending'); setSourceFilter(src) }}
@@ -632,9 +750,16 @@ export function IntakeQueueView({
                 <ProposalTop>
                   <div className="title-block">
                     <ChipRow>
-                      <Tag $tone={sourceTone(proposal.source)}>
-                        {INTAKE_SOURCE_LABELS[proposal.source]}
-                      </Tag>
+                      <OriginBadge $tone={sourceTone(proposal.source)} data-origin-badge={proposal.source}>
+                        {sourceIcon(proposal.source)}
+                        <span>{INTAKE_ORIGIN_BADGE_LABELS[proposal.source]}</span>
+                      </OriginBadge>
+                      {proposal.liveBus ? (
+                        <LiveBusBadge $tone="done" data-live-bus-badge="true">
+                          <Radio size={11} aria-hidden="true" />
+                          <span>Live Bus</span>
+                        </LiveBusBadge>
+                      ) : null}
                       {proposal.status !== 'pending' ? (
                         <Tag $tone={proposal.status === 'dismissed' ? undefined : 'ok'}>
                           {proposal.status[0].toUpperCase() + proposal.status.slice(1)}

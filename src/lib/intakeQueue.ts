@@ -2,16 +2,21 @@ import type { SuiteTask, TaskLinkType, TaskPriority, TaskRepeat, TaskStatus } fr
 import { createId } from './taskModel'
 import { formatIsoDate, parseNlpTask, type ParsedNlpTask } from './nlpTaskParser'
 import { splitRambleTranscript } from './rambleCapture'
+import {
+  proposalAppDisplayName,
+  type PureProposalEnvelope,
+} from './proposalBus'
 
-export type IntakeSource = 'quick-capture' | 'ramble' | 'puremail' | 'puremeet'
+export type IntakeSource = 'quick-capture' | 'ramble' | 'puremail' | 'puremeet' | 'purewhiteboard'
 export type IntakeStatus = 'pending' | 'approved' | 'scheduled' | 'dismissed'
 
 export interface IntakeSourceCitation {
-  app: 'PureTasks' | 'PureMail' | 'PureMeet'
+  app: 'PureTasks' | 'PureMail' | 'PureMeet' | 'PureWhiteboard'
   label: string
   senderOrSpeaker?: string
   timestamp?: string
   resourceId?: string
+  deepLink?: string
   linkType?: TaskLinkType
 }
 
@@ -36,6 +41,9 @@ export interface IntakeProposal {
   createdAt: string
   resolvedAt?: string
   createdTaskId?: string
+  busEnvelopeId?: string
+  busUndoToken?: string
+  liveBus?: boolean
 }
 
 export interface IntakeUndoEntry {
@@ -53,7 +61,7 @@ export interface IntakeQueueState {
   undoStack: IntakeUndoEntry[]
 }
 
-/** Cross-app proposal payload accepted from PureMail, PureMeet, or external local bus. */
+/** Cross-app proposal payload accepted from PureMail, PureMeet, PureWhiteboard, or the live Proposal Bus. */
 export interface CrossAppProposalInput {
   id?: string
   source: IntakeSource
@@ -71,6 +79,9 @@ export interface CrossAppProposalInput {
   confidence?: number
   citation?: Partial<IntakeSourceCitation>
   createdAt?: string
+  busEnvelopeId?: string
+  busUndoToken?: string
+  liveBus?: boolean
 }
 
 export const INTAKE_STORAGE_KEY = 'purescience:puretasks:intake-queue:v1'
@@ -82,6 +93,15 @@ export const INTAKE_SOURCE_LABELS: Record<IntakeSource, string> = {
   ramble: 'Ramble',
   puremail: 'PureMail',
   puremeet: 'PureMeet',
+  purewhiteboard: 'PureWhiteboard',
+}
+
+export const INTAKE_ORIGIN_BADGE_LABELS: Record<IntakeSource, string> = {
+  'quick-capture': 'Quick Capture',
+  ramble: 'Local Ramble',
+  puremail: 'From PureMail',
+  puremeet: 'From PureMeet',
+  purewhiteboard: 'From PureWhiteboard',
 }
 
 function addDaysIso(base: Date, days: number): string {
@@ -202,7 +222,14 @@ export function createProposalFromNlp(
     targetColumnId: options?.targetColumnId ?? 'inbox',
     confidence: options?.confidence ?? (parsed.tokens.length > 0 ? 0.92 : 0.85),
     citation: options?.citation ?? {
-      app: source === 'puremail' ? 'PureMail' : source === 'puremeet' ? 'PureMeet' : 'PureTasks',
+      app:
+        source === 'puremail'
+          ? 'PureMail'
+          : source === 'puremeet'
+            ? 'PureMeet'
+            : source === 'purewhiteboard'
+              ? 'PureWhiteboard'
+              : 'PureTasks',
       label: source === 'ramble' ? 'Local Whisper Ramble' : 'Inline Quick Capture',
     },
     status: 'pending',
@@ -218,6 +245,7 @@ export function normalizeCrossAppProposal(
   const validSource: IntakeSource =
     input.source === 'puremail' ||
     input.source === 'puremeet' ||
+    input.source === 'purewhiteboard' ||
     input.source === 'ramble' ||
     input.source === 'quick-capture'
       ? input.source
@@ -248,7 +276,13 @@ export function normalizeCrossAppProposal(
   if (urgent && !labelSet.has('urgent')) labelSet.set('urgent', 'urgent')
 
   const defaultApp: IntakeSourceCitation['app'] =
-    validSource === 'puremail' ? 'PureMail' : validSource === 'puremeet' ? 'PureMeet' : 'PureTasks'
+    validSource === 'puremail'
+      ? 'PureMail'
+      : validSource === 'puremeet'
+        ? 'PureMeet'
+        : validSource === 'purewhiteboard'
+          ? 'PureWhiteboard'
+          : 'PureTasks'
 
   const citation: IntakeSourceCitation = {
     app: input.citation?.app ?? defaultApp,
@@ -258,10 +292,13 @@ export function normalizeCrossAppProposal(
         ? 'PureMail action thread'
         : validSource === 'puremeet'
           ? 'PureMeet action item'
-          : 'Captured proposal'),
+          : validSource === 'purewhiteboard'
+            ? 'PureWhiteboard cluster export'
+            : 'Captured proposal'),
     ...(input.citation?.senderOrSpeaker ? { senderOrSpeaker: input.citation.senderOrSpeaker } : {}),
     ...(input.citation?.timestamp ? { timestamp: input.citation.timestamp } : {}),
     ...(input.citation?.resourceId ? { resourceId: input.citation.resourceId } : {}),
+    ...(input.citation?.deepLink ? { deepLink: input.citation.deepLink } : {}),
     ...(input.citation?.linkType
       ? { linkType: input.citation.linkType }
       : validSource === 'puremail'
@@ -295,6 +332,9 @@ export function normalizeCrossAppProposal(
     citation,
     status: 'pending',
     createdAt: input.createdAt ?? now.toISOString(),
+    ...(input.busEnvelopeId ? { busEnvelopeId: input.busEnvelopeId } : {}),
+    ...(input.busUndoToken ? { busUndoToken: input.busUndoToken } : {}),
+    ...(input.liveBus ? { liveBus: true } : {}),
   }
 }
 
@@ -632,5 +672,119 @@ export function readCrossAppBusPayloads(
     return Array.isArray(parsed) ? (parsed as CrossAppProposalInput[]) : []
   } catch {
     return []
+  }
+}
+
+/** Converts a canonical PureProposalEnvelope targeting PureTasks into an Intake payload. */
+export function envelopeToCrossAppProposalInput(
+  envelope: PureProposalEnvelope,
+  now: Date = new Date(),
+): CrossAppProposalInput | null {
+  if (envelope.targetApp !== 'puretasks' || envelope.kind !== 'task') return null
+  const source: IntakeSource =
+    envelope.sourceApp === 'puremail' ||
+    envelope.sourceApp === 'puremeet' ||
+    envelope.sourceApp === 'purewhiteboard'
+      ? envelope.sourceApp
+      : 'puremail'
+
+  const meta = envelope.metadata ?? {}
+  const rawPriority = typeof meta.priority === 'string' ? meta.priority.toLowerCase() : undefined
+  const priority: TaskPriority | 'urgent' | undefined =
+    rawPriority === 'urgent' || rawPriority === 'high' || rawPriority === 'low'
+      ? rawPriority
+      : rawPriority === 'medium' || rawPriority === 'normal'
+        ? 'normal'
+        : undefined
+
+  const labels: string[] = []
+  if (Array.isArray(meta.labels)) {
+    for (const item of meta.labels) {
+      if (typeof item === 'string' && item.trim()) labels.push(item.trim())
+    }
+  }
+  if (typeof meta.cluster === 'string' && meta.cluster.trim()) {
+    const clusterTag = meta.cluster
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+    if (clusterTag && !labels.includes(clusterTag)) labels.push(clusterTag)
+  }
+
+  const dueHint = typeof meta.dueHint === 'string' ? meta.dueHint.trim() : ''
+  const parsedHint = dueHint ? parseNlpTask(`${envelope.title} ${dueHint}`, now) : null
+  const dueDate =
+    typeof meta.dueDate === 'string' && meta.dueDate.trim()
+      ? meta.dueDate.trim()
+      : parsedHint?.dueDate
+  const dueTime =
+    typeof meta.dueTime === 'string' && meta.dueTime.trim()
+      ? meta.dueTime.trim()
+      : parsedHint?.dueTime
+
+  const assignee =
+    typeof meta.assignee === 'string' && meta.assignee.trim()
+      ? meta.assignee.trim()
+      : typeof meta.owner === 'string' && meta.owner.trim() && meta.owner !== 'Unassigned'
+        ? meta.owner.trim()
+        : undefined
+
+  const estimateMinutes =
+    typeof meta.estimateMinutes === 'number' && Number.isFinite(meta.estimateMinutes)
+      ? Math.max(5, Math.round(meta.estimateMinutes))
+      : undefined
+
+  const appDisplay = proposalAppDisplayName(envelope.origin.app)
+  const citationApp: IntakeSourceCitation['app'] =
+    appDisplay === 'PureMail' || appDisplay === 'PureMeet' || appDisplay === 'PureWhiteboard'
+      ? appDisplay
+      : 'PureTasks'
+
+  return {
+    id: envelope.id,
+    source,
+    rawText: envelope.title,
+    title: envelope.title,
+    notes: envelope.body || undefined,
+    ...(dueDate ? { dueDate } : {}),
+    ...(dueTime ? { dueTime } : {}),
+    ...(priority ? { priority } : {}),
+    labels,
+    ...(assignee ? { assignee } : {}),
+    ...(estimateMinutes !== undefined ? { estimateMinutes } : {}),
+    confidence: 0.96,
+    citation: {
+      app: citationApp,
+      label: envelope.origin.label,
+      ...(envelope.origin.senderOrSpeaker ? { senderOrSpeaker: envelope.origin.senderOrSpeaker } : {}),
+      ...(envelope.origin.timestamp ? { timestamp: envelope.origin.timestamp } : {}),
+      resourceId: envelope.origin.itemId,
+      ...(envelope.origin.deepLink ? { deepLink: envelope.origin.deepLink } : {}),
+      ...(source === 'puremail' ? { linkType: 'mail' as const } : {}),
+      ...(source === 'puremeet' ? { linkType: 'video' as const } : {}),
+    },
+    createdAt: envelope.createdAt,
+    busEnvelopeId: envelope.id,
+    busUndoToken: envelope.undoToken,
+    liveBus: true,
+  }
+}
+
+/** Removes a pending bus-delivered proposal when its sender revokes/undoes it live. */
+export function revokePendingBusProposal(
+  state: IntakeQueueState,
+  busEnvelopeId: string,
+): { next: IntakeQueueState; removed: IntakeProposal | null } {
+  const target = state.proposals.find(
+    p => (p.busEnvelopeId === busEnvelopeId || p.id === busEnvelopeId) && p.status === 'pending',
+  )
+  if (!target) return { next: state, removed: null }
+  return {
+    next: {
+      ...state,
+      proposals: state.proposals.filter(p => p.id !== target.id),
+    },
+    removed: target,
   }
 }
