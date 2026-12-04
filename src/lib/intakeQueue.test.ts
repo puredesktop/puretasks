@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { createTask, starterBoardStore } from './taskModel'
 import {
+  INTAKE_ORIGIN_BADGE_LABELS,
   defaultStarterProposals,
   enqueueFromNlpText,
   enqueueFromRambleTranscript,
+  envelopeToCrossAppProposalInput,
   findPotentialDuplicate,
   ingestCrossAppPayloads,
   loadIntakeQueueState,
@@ -11,10 +13,12 @@ import {
   resolveProposalApprove,
   resolveProposalDismiss,
   resolveProposalSchedule,
+  revokePendingBusProposal,
   saveIntakeQueueState,
   undoIntakeAction,
   type IntakeQueueState,
 } from './intakeQueue'
+import { createProposalEnvelope } from './proposalBus'
 
 const NOW = new Date(2026, 11, 2, 10, 0, 0)
 
@@ -193,5 +197,62 @@ describe('intakeQueue', () => {
     const reloaded = loadIntakeQueueState(fakeStorage, NOW)
     expect(reloaded.proposals[0].status).toBe('dismissed')
     expect(reloaded.undoStack).toHaveLength(1)
+  })
+
+  it('converts PureProposalEnvelopes from PureMail, PureMeet, and PureWhiteboard and revokes on Undo', () => {
+    expect(INTAKE_ORIGIN_BADGE_LABELS.puremail).toBe('From PureMail')
+    expect(INTAKE_ORIGIN_BADGE_LABELS.puremeet).toBe('From PureMeet')
+    expect(INTAKE_ORIGIN_BADGE_LABELS.purewhiteboard).toBe('From PureWhiteboard')
+
+    const envelopes = [
+      createProposalEnvelope({
+        sourceApp: 'puremail',
+        targetApp: 'puretasks',
+        kind: 'task',
+        title: 'Approve revised budget sheet',
+        body: 'Requested in grant thread.',
+        metadata: { priority: 'high', labels: ['finance'] },
+        origin: { app: 'puremail', itemId: 'thread-1', label: 'Re: Grant Budget', senderOrSpeaker: 'Elena' },
+      }),
+      createProposalEnvelope({
+        sourceApp: 'puremeet',
+        targetApp: 'puretasks',
+        kind: 'task',
+        title: 'Share cryo checklist',
+        body: 'Spoken action item at 14:22.',
+        metadata: { owner: 'Maya', priority: 'medium' },
+        origin: { app: 'puremeet', itemId: 'meet-1:t4', label: 'Lab Sync (14:22)', senderOrSpeaker: 'Sarah' },
+      }),
+      createProposalEnvelope({
+        sourceApp: 'purewhiteboard',
+        targetApp: 'puretasks',
+        kind: 'task',
+        title: 'Harden relay idempotency',
+        body: 'Cluster: API Hardening · 4 votes',
+        metadata: { priority: 'high', cluster: 'API Hardening', votes: 4 },
+        origin: { app: 'purewhiteboard', itemId: 'sticky-99', label: 'Architecture Retro · API Hardening' },
+      }),
+    ]
+
+    const payloads = envelopes
+      .map(env => envelopeToCrossAppProposalInput(env, NOW))
+      .filter((x): x is NonNullable<typeof x> => x !== null)
+
+    expect(payloads).toHaveLength(3)
+    let state: IntakeQueueState = { proposals: [], undoStack: [] }
+    const ingested = ingestCrossAppPayloads(state, payloads, NOW)
+    state = ingested.next
+    expect(state.proposals).toHaveLength(3)
+    expect(state.proposals.map(p => p.source).sort()).toEqual(['puremail', 'puremeet', 'purewhiteboard'])
+    expect(state.proposals.every(p => p.liveBus === true)).toBe(true)
+
+    const wb = state.proposals.find(p => p.source === 'purewhiteboard')!
+    expect(wb.citation?.app).toBe('PureWhiteboard')
+    expect(wb.labels).toContain('api-hardening')
+
+    // Revoke PureWhiteboard envelope when sender clicks Undo
+    const revoked = revokePendingBusProposal(state, wb.busEnvelopeId!)
+    expect(revoked.removed?.id).toBe(wb.id)
+    expect(revoked.next.proposals).toHaveLength(2)
   })
 })
