@@ -12,6 +12,7 @@ import {
   loadIntakeQueueState,
   proposalToTaskPatch,
   readCrossAppBusPayloads,
+  reconcileIntakeWithBusEnvelopes,
   resolveProposalApprove,
   resolveProposalDismiss,
   resolveProposalSchedule,
@@ -60,16 +61,35 @@ export function useIntakeQueue(
 
   const [state, setState] = useState<IntakeQueueState>(() => {
     let initial = loadIntakeQueueState()
+    let dirty = false
     const legacyBusItems = readCrossAppBusPayloads()
     if (legacyBusItems.length > 0) {
-      initial = ingestCrossAppPayloads(initial, legacyBusItems).next
+      const mergedLegacy = ingestCrossAppPayloads(initial, legacyBusItems)
+      if (mergedLegacy.added.length > 0) {
+        initial = mergedLegacy.next
+        dirty = true
+      }
     }
-    const liveEnvelopes = bus
-      .list({ targetApp: 'puretasks', status: 'pending' })
+    const allBusEnvelopes = bus.list({ targetApp: 'puretasks', status: 'all' })
+    const reconciled = reconcileIntakeWithBusEnvelopes(initial, allBusEnvelopes)
+    if (reconciled.changed) {
+      initial = reconciled.next
+      dirty = true
+    }
+    const liveEnvelopes = allBusEnvelopes
+      .filter(env => env.status === 'pending')
       .map(env => envelopeToCrossAppProposalInput(env))
       .filter((item): item is CrossAppProposalInput => item !== null)
     if (liveEnvelopes.length > 0) {
-      initial = ingestCrossAppPayloads(initial, liveEnvelopes).next
+      const mergedLive = ingestCrossAppPayloads(initial, liveEnvelopes)
+      if (mergedLive.added.length > 0) {
+        initial = mergedLive.next
+        dirty = true
+      }
+    }
+    // Persist startup merges & reconciliations immediately so Approve/Schedule/Dismiss see identical state.
+    if (dirty) {
+      saveIntakeQueueState(initial)
     }
     return initial
   })
@@ -127,11 +147,18 @@ export function useIntakeQueue(
       event => {
         const env = event.envelope
         if (env.targetApp !== 'puretasks') return
-        if (event.type === 'decide' && env.status === 'undone') {
+        if (env.status === 'undone') {
           const { next, removed } = revokePendingBusProposal(readLatestState(), env.id)
           if (removed) {
             commit(next)
             onToast?.(`Revoked by ${proposalAppDisplayName(env.sourceApp)}: “${removed.title}”`)
+          }
+          return
+        }
+        if (env.status === 'accepted' || env.status === 'dismissed') {
+          const reconciled = reconcileIntakeWithBusEnvelopes(readLatestState(), [env])
+          if (reconciled.changed) {
+            commit(reconciled.next)
           }
           return
         }
@@ -148,8 +175,8 @@ export function useIntakeQueue(
       { targetApp: 'puretasks', status: 'all' },
     )
 
-    // Pull any pending proposals from cloud PureServer relay on mount (no-op when offline/unconfigured)
-    void bus.syncFromCloud({ targetApp: 'puretasks', status: 'pending' })
+    // Pull latest proposals & decisions from cloud PureServer relay on mount (no-op when offline/unconfigured)
+    void bus.syncFromCloud({ targetApp: 'puretasks', status: 'all' })
 
     return () => {
       window.removeEventListener('storage', onStorage)
@@ -187,16 +214,22 @@ export function useIntakeQueue(
 
   const syncCrossAppBus = useCallback(() => {
     const legacyItems = readCrossAppBusPayloads()
-    const liveItems = bus
-      .list({ targetApp: 'puretasks', status: 'pending' })
+    const allEnvelopes = bus.list({ targetApp: 'puretasks', status: 'all' })
+    const liveItems = allEnvelopes
+      .filter(env => env.status === 'pending')
       .map(env => envelopeToCrossAppProposalInput(env))
       .filter((item): item is CrossAppProposalInput => item !== null)
+    void bus.syncFromCloud({ targetApp: 'puretasks', status: 'all' })
+
+    let working = readLatestState()
+    const reconciled = reconcileIntakeWithBusEnvelopes(working, allEnvelopes)
+    if (reconciled.changed) working = reconciled.next
     const combined = [...liveItems, ...legacyItems]
-    void bus.syncFromCloud({ targetApp: 'puretasks', status: 'pending' })
-    if (!combined.length) return 0
-    const { next, added } = ingestCrossAppPayloads(readLatestState(), combined)
-    if (added.length) commit(next)
-    return added.length
+    const ingested = combined.length ? ingestCrossAppPayloads(working, combined) : { next: working, added: [] }
+    if (reconciled.changed || ingested.added.length > 0) {
+      commit(ingested.next)
+    }
+    return ingested.added.length
   }, [bus, commit, readLatestState])
 
   const setTargetColumn = useCallback(
@@ -239,12 +272,20 @@ export function useIntakeQueue(
         }
       }
       await session.updateTask(taskId, patch)
-      if (proposal.citation?.linkType && proposal.citation.resourceId) {
+      if (proposal.citation?.linkType && (proposal.citation.resourceId || proposal.citation.deepLink)) {
         await session.addLink(taskId, {
           type: proposal.citation.linkType,
           title: proposal.citation.label,
-          resourceId: proposal.citation.resourceId,
-          appSlug: proposal.source === 'puremail' ? 'mail' : proposal.source === 'puremeet' ? 'meet' : undefined,
+          ...(proposal.citation.resourceId ? { resourceId: proposal.citation.resourceId } : {}),
+          ...(proposal.citation.deepLink ? { path: proposal.citation.deepLink } : {}),
+          appSlug:
+            proposal.source === 'puremail'
+              ? 'mail'
+              : proposal.source === 'puremeet'
+                ? 'meet'
+                : proposal.source === 'purewhiteboard'
+                  ? 'whiteboard'
+                  : undefined,
         })
       }
       return taskId
@@ -344,10 +385,13 @@ export function useIntakeQueue(
       const { next, undone } = undoIntakeAction(latest, candidate.id)
       if (!undone) return null
       commit(next)
+      if (undone.previousProposal.busEnvelopeId) {
+        void bus.reopen(undone.previousProposal.busEnvelopeId)
+      }
       onToast?.(`Undid ${undone.action} for “${undone.previousProposal.title}”`)
       return undone
     },
-    [commit, onToast, readLatestState, session],
+    [bus, commit, onToast, readLatestState, session],
   )
 
   const pending = useMemo(

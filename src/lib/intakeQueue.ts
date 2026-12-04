@@ -713,7 +713,11 @@ export function envelopeToCrossAppProposalInput(
   }
 
   const dueHint = typeof meta.dueHint === 'string' ? meta.dueHint.trim() : ''
-  const parsedHint = dueHint ? parseNlpTask(`${envelope.title} ${dueHint}`, now) : null
+  const createdAnchor =
+    envelope.createdAt && !Number.isNaN(Date.parse(envelope.createdAt))
+      ? new Date(envelope.createdAt)
+      : now
+  const parsedHint = dueHint ? parseNlpTask(`${envelope.title} ${dueHint}`, createdAnchor) : null
   const dueDate =
     typeof meta.dueDate === 'string' && meta.dueDate.trim()
       ? meta.dueDate.trim()
@@ -763,6 +767,7 @@ export function envelopeToCrossAppProposalInput(
       ...(envelope.origin.deepLink ? { deepLink: envelope.origin.deepLink } : {}),
       ...(source === 'puremail' ? { linkType: 'mail' as const } : {}),
       ...(source === 'puremeet' ? { linkType: 'video' as const } : {}),
+      ...(source === 'purewhiteboard' ? { linkType: 'file' as const } : {}),
     },
     createdAt: envelope.createdAt,
     busEnvelopeId: envelope.id,
@@ -786,5 +791,49 @@ export function revokePendingBusProposal(
       proposals: state.proposals.filter(p => p.id !== target.id),
     },
     removed: target,
+  }
+}
+
+/**
+ * Reconciles cached Intake pending entries against authoritative Proposal Bus states
+ * (on startup, sync, or live updates) so proposals undone by their sender or decided
+ * on another device never remain actionable in Intake.
+ */
+export function reconcileIntakeWithBusEnvelopes(
+  state: IntakeQueueState,
+  envelopes: readonly PureProposalEnvelope[],
+): { next: IntakeQueueState; changed: boolean } {
+  if (!envelopes.length) return { next: state, changed: false }
+  const byId = new Map(envelopes.map(e => [e.id, e]))
+  let changed = false
+  const nextProposals: IntakeProposal[] = []
+
+  for (const proposal of state.proposals) {
+    const key = proposal.busEnvelopeId ?? proposal.id
+    const env = byId.get(key)
+    if (!env || proposal.status !== 'pending') {
+      nextProposals.push(proposal)
+      continue
+    }
+    if (env.status === 'undone') {
+      changed = true
+      continue
+    }
+    if (env.status === 'accepted' || env.status === 'dismissed') {
+      changed = true
+      nextProposals.push({
+        ...proposal,
+        status: env.status === 'accepted' ? 'approved' : 'dismissed',
+        resolvedAt: env.updatedAt ?? env.createdAt,
+      })
+      continue
+    }
+    nextProposals.push(proposal)
+  }
+
+  if (!changed) return { next: state, changed: false }
+  return {
+    next: { ...state, proposals: nextProposals },
+    changed: true,
   }
 }

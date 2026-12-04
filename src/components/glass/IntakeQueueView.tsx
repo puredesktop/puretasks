@@ -26,7 +26,6 @@ import {
   type IntakeProposal,
   type IntakeSource,
 } from '../../lib/intakeQueue'
-import { getSharedProposalBus } from '../../lib/proposalBus'
 import { formatEstimateMinutes, formatIsoDate } from '../../lib/nlpTaskParser'
 import { SAMPLE_RAMBLE_TRANSCRIPT, splitRambleTranscript } from '../../lib/rambleCapture'
 import {
@@ -451,65 +450,57 @@ export function IntakeQueueView({
   }
 
   const simulateCrossAppArrival = (source: 'puremail' | 'puremeet' | 'purewhiteboard') => {
-    const bus = getSharedProposalBus()
     const stamp = Date.now()
     const timeStr = new Date(stamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-    if (source === 'puremail') {
-      void bus.publish({
-        sourceApp: 'puremail',
-        targetApp: 'puretasks',
-        kind: 'task',
-        title: 'Reply to vendor invoice query before tomorrow 2pm',
-        body: 'Email flagged as action-required in PureMail Morning Triage.',
-        metadata: { priority: 'high', labels: ['finance'], assignee: 'Alex', estimateMinutes: 20, dueHint: 'tomorrow 2pm' },
-        origin: {
-          app: 'puremail',
-          itemId: `mail-${stamp}`,
-          label: 'Invoice #4082 — Instrumentation Renewal',
-          deepLink: `purescience://puremail/thread/mail-${stamp}`,
-          senderOrSpeaker: 'Billing Desk',
-          timestamp: timeStr,
-        },
-        idempotencyKey: `sample:puremail:${stamp}`,
-      })
-      return
-    }
-    if (source === 'puremeet') {
-      void bus.publish({
-        sourceApp: 'puremeet',
-        targetApp: 'puretasks',
-        kind: 'task',
-        title: 'Share benchmark slides with steering committee',
-        body: 'Action item approved from PureMeet Post-Meeting Proposal Deck.',
-        metadata: { priority: 'normal', labels: ['research'], assignee: 'Maya', estimateMinutes: 45, dueHint: 'next Wednesday' },
-        origin: {
-          app: 'puremeet',
-          itemId: `meet-${stamp}`,
-          label: 'Steering Committee Check-in (14:22)',
-          deepLink: `purescience://puremeet/meeting/meet-${stamp}?at=862000`,
-          senderOrSpeaker: 'Jordan Patel',
-          timestamp: timeStr,
-        },
-        idempotencyKey: `sample:puremeet:${stamp}`,
-      })
-      return
-    }
-    void bus.publish({
-      sourceApp: 'purewhiteboard',
-      targetApp: 'puretasks',
-      kind: 'task',
-      title: 'Harden webhook idempotency keys in relay gateway',
-      body: 'Cluster: API Hardening · 4 votes · High priority workshop action.',
-      metadata: { priority: 'high', cluster: 'API Hardening', votes: 4, labels: ['api-hardening', 'workshop'] },
-      origin: {
-        app: 'purewhiteboard',
-        itemId: `sticky-${stamp}`,
-        label: 'Architecture Retro · API Hardening',
-        deepLink: `purescience://purewhiteboard/sticky/sticky-${stamp}`,
-        timestamp: timeStr,
-      },
-      idempotencyKey: `sample:purewhiteboard:${stamp}`,
-    })
+    // Local-only sample payloads so demo previews never publish synthetic data onto a live cloud relay.
+    const sample: CrossAppProposalInput =
+      source === 'puremail'
+        ? {
+            source: 'puremail',
+            rawText: 'Reply to vendor invoice query before tomorrow 2pm #finance !high @alex 20m',
+            notes: 'Sample PureMail action-required thread (local preview only).',
+            citation: {
+              app: 'PureMail',
+              label: 'Invoice #4082 — Instrumentation Renewal',
+              senderOrSpeaker: 'Billing Desk',
+              timestamp: timeStr,
+              resourceId: `mail-${stamp}`,
+              deepLink: `purescience://puremail/thread/mail-${stamp}`,
+              linkType: 'mail',
+            },
+          }
+        : source === 'puremeet'
+          ? {
+              source: 'puremeet',
+              rawText: 'Share benchmark slides with steering committee next Wednesday #research @maya 45m',
+              notes: 'Sample PureMeet action item (local preview only).',
+              citation: {
+                app: 'PureMeet',
+                label: 'Steering Committee Check-in (14:22)',
+                senderOrSpeaker: 'Jordan Patel',
+                timestamp: timeStr,
+                resourceId: `meet-${stamp}`,
+                deepLink: `purescience://puremeet/meeting/meet-${stamp}?at=862000`,
+                linkType: 'video',
+              },
+            }
+          : {
+              source: 'purewhiteboard',
+              title: 'Harden webhook idempotency keys in relay gateway',
+              notes: 'Sample PureWhiteboard cluster export (local preview only).',
+              priority: 'high',
+              labels: ['api-hardening', 'workshop'],
+              citation: {
+                app: 'PureWhiteboard',
+                label: 'Architecture Retro · API Hardening',
+                timestamp: timeStr,
+                resourceId: `sticky-${stamp}`,
+                deepLink: `purescience://purewhiteboard/sticky/sticky-${stamp}`,
+                linkType: 'file',
+              },
+            }
+    const added = intake.ingestPayloads([sample])
+    if (added.length) onToast(`Added sample ${INTAKE_SOURCE_LABELS[source]} proposal (local preview)`)
   }
 
   return (
@@ -648,15 +639,15 @@ export function IntakeQueueView({
               </Pill>
               <Pill type="button" onClick={() => simulateCrossAppArrival('puremail')}>
                 <Mail size={12} aria-hidden="true" />
-                From PureMail
+                Sample PureMail
               </Pill>
               <Pill type="button" onClick={() => simulateCrossAppArrival('puremeet')}>
                 <Video size={12} aria-hidden="true" />
-                From PureMeet
+                Sample PureMeet
               </Pill>
               <Pill type="button" onClick={() => simulateCrossAppArrival('purewhiteboard')}>
                 <LayoutGrid size={12} aria-hidden="true" />
-                From PureWhiteboard
+                Sample PureWhiteboard
               </Pill>
             </div>
           </BusPanelHead>
